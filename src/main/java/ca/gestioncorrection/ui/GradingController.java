@@ -51,6 +51,8 @@ public class GradingController extends ViewSupport {
     @Override
     void configure(MainController main, Database db, Stage stage) {
         super.configure(main, db, stage);
+        wrapRows(gradingCriteria);
+        wrapRows(gradingBlocks);
         BooleanBinding noEvaluation = main.evaluationProperty().isNull();
         BooleanBinding noCopy = gradingCopy.valueProperty().isNull();
         BooleanBinding noCriterion = gradingCriteria.getSelectionModel().selectedItemProperty().isNull();
@@ -160,7 +162,8 @@ public class GradingController extends ViewSupport {
                     "SELECT c.*, ch.bloc_id FROM critere c LEFT JOIN choix ch ON ch.critere_id=c.id AND ch.copie_id=? WHERE c.evaluation_id=? ORDER BY c.region,c.id",
                     row -> (row.get("bloc_id") == null ? "[ ] " : "[X] ")
                             + (text(row, "region").isBlank() ? "" : text(row, "region") + " — ")
-                            + text(row, "nom"), copy.id(), evaluation));
+                            + text(row, "nom") + "\nIndicateurs : " + text(row, "indicateur"),
+                    copy.id(), evaluation));
 
             List<Row> scoreRows = new ArrayList<>();
             Set<String> regions = new HashSet<>();

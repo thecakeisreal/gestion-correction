@@ -45,6 +45,32 @@ abstract class ViewSupport {
         this.stage = stage;
     }
 
+    /** Configure une liste de lignes pour envelopper leur libellé selon la largeur disponible. */
+    protected static void wrapRows(ListView<Row> list) {
+        list.setCellFactory(view -> new ListCell<>() {
+            private final Label content = new Label();
+
+            {
+                content.setWrapText(true);
+                content.setMaxWidth(Double.MAX_VALUE);
+                content.prefWidthProperty().bind(widthProperty().subtract(24));
+                content.textFillProperty().bind(textFillProperty());
+                setContentDisplay(ContentDisplay.GRAPHIC_ONLY);
+            }
+
+            @Override
+            protected void updateItem(Row row, boolean empty) {
+                super.updateItem(row, empty);
+                if (empty || row == null) {
+                    setGraphic(null);
+                } else {
+                    content.setText(row.toString());
+                    setGraphic(content);
+                }
+            }
+        });
+    }
+
     /**
      * Exécute une action et affiche explicitement toute erreur à l'utilisateur.
      * @param action opération à exécuter
@@ -113,7 +139,8 @@ abstract class ViewSupport {
         List<TextInputControl> fields = new ArrayList<>();
         for (int i = 0; i < labels.length; i++) {
             TextInputControl field;
-            if (labels[i].contains("Texte") || labels[i].contains("Indicateur")) {
+            if (labels[i].contains("Texte") || labels[i].contains("Indicateur")
+                    || labels[i].contains("Critère")) {
                 TextArea area = new TextArea();
                 area.setPrefRowCount(3);
                 area.setWrapText(true);

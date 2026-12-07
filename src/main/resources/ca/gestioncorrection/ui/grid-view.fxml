@@ -8,12 +8,17 @@
 <HBox spacing="10" xmlns:fx="http://javafx.com/fxml/1" fx:controller="ca.gestioncorrection.ui.GridController">
     <padding><Insets top="12" bottom="12"/></padding>
     <VBox spacing="6" minWidth="200" HBox.hgrow="ALWAYS" styleClass="content-card">
-        <Label text="Critères" styleClass="section-title" wrapText="true"/>
+        <HBox spacing="8" alignment="CENTER_LEFT">
+            <Label text="Critères" styleClass="section-title" wrapText="true"/>
+            <Label fx:id="totalPoints" text="Total des points : 0" styleClass="section-title" wrapText="true"/>
+        </HBox>
         <ListView fx:id="criteria" VBox.vgrow="ALWAYS"><placeholder><Label text="Aucun élément"/></placeholder></ListView>
         <FlowPane hgap="6" vgap="6">
             <Button fx:id="addCriterionButton" text="Ajouter" onAction="#addCriterion"/>
             <Button fx:id="modifyCriterionButton" text="Modifier" onAction="#modifyCriterion"/>
+            <Button fx:id="deleteCriterionButton" text="Supprimer" onAction="#deleteCriterion"/>
         </FlowPane>
+        <Button fx:id="gridLockButton" text="Verrouiller la grille" onAction="#toggleGridLock"/>
     </VBox>
     <VBox spacing="6" minWidth="200" HBox.hgrow="ALWAYS" styleClass="content-card">
         <Label text="Niveaux communs" styleClass="section-title" wrapText="true"/>
@@ -21,14 +26,16 @@
         <FlowPane hgap="6" vgap="6">
             <Button fx:id="addLevelButton" text="Ajouter" onAction="#addLevel"/>
             <Button fx:id="modifyLevelButton" text="Modifier" onAction="#modifyLevel"/>
+            <Button fx:id="deleteLevelButton" text="Supprimer" onAction="#deleteLevel"/>
         </FlowPane>
     </VBox>
     <VBox spacing="6" minWidth="200" HBox.hgrow="ALWAYS" styleClass="content-card">
-        <Label text="Blocs du critère et du niveau" styleClass="section-title" wrapText="true"/>
+        <Label text="Blocs par niveau pour le critère" styleClass="section-title" wrapText="true"/>
         <ListView fx:id="blocks" VBox.vgrow="ALWAYS"><placeholder><Label text="Aucun élément"/></placeholder></ListView>
         <FlowPane hgap="6" vgap="6">
-            <Button fx:id="addBlockButton" text="Ajouter" onAction="#addBlock"/>
+            <Button fx:id="addBlockButton" text="Ajouter les blocs" onAction="#addBlock"/>
             <Button fx:id="modifyBlockButton" text="Modifier" onAction="#modifyBlock"/>
+            <Button fx:id="resetBlocksButton" text="Réinitialiser" onAction="#resetBlocks"/>
         </FlowPane>
     </VBox>
 </HBox>

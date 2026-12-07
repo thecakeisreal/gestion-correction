@@ -38,6 +38,7 @@ public final class Database implements AutoCloseable {
             s.executeUpdate("CREATE TABLE IF NOT EXISTS session (id INTEGER PRIMARY KEY, nom TEXT NOT NULL)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS cours (id INTEGER PRIMARY KEY, session_id INTEGER NOT NULL REFERENCES session(id), nom TEXT NOT NULL)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS evaluation (id INTEGER PRIMARY KEY, cours_id INTEGER NOT NULL REFERENCES cours(id), nom TEXT NOT NULL, copies TEXT NOT NULL DEFAULT '', exports TEXT NOT NULL DEFAULT '')");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS grille_lock (evaluation_id INTEGER PRIMARY KEY REFERENCES evaluation(id), locked INTEGER NOT NULL DEFAULT 0 CHECK(locked IN (0,1)))");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS copie (id INTEGER PRIMARY KEY, evaluation_id INTEGER NOT NULL REFERENCES evaluation(id), dossier TEXT NOT NULL, original TEXT NOT NULL, nom TEXT NOT NULL DEFAULT '', prenom TEXT NOT NULL DEFAULT '', anonyme INTEGER NOT NULL DEFAULT 0, UNIQUE(evaluation_id,dossier), UNIQUE(evaluation_id,original))");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS niveau (id INTEGER PRIMARY KEY, evaluation_id INTEGER NOT NULL REFERENCES evaluation(id), nom TEXT NOT NULL, minimum REAL NOT NULL, maximum REAL NOT NULL)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS critere (id INTEGER PRIMARY KEY, evaluation_id INTEGER NOT NULL REFERENCES evaluation(id), region TEXT NOT NULL DEFAULT '', nom TEXT NOT NULL, indicateur TEXT NOT NULL, ponderation REAL NOT NULL)");
