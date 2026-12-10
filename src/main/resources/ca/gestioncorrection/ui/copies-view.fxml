@@ -12,13 +12,20 @@
         <ListView fx:id="copies" VBox.vgrow="ALWAYS"><placeholder><Label text="Aucun élément"/></placeholder></ListView>
         <FlowPane hgap="6" vgap="6">
             <Button fx:id="scanButton" text="Importer les dossiers" onAction="#scan"/>
+            <Button fx:id="addCopyButton" text="Ajouter une copie vide" onAction="#addCopy"/>
             <Button fx:id="editStudentButton" text="Associer nom et prénom" onAction="#editStudent"/>
+            <Button fx:id="deleteCopyButton" text="Supprimer la copie" onAction="#deleteCopy"/>
+            <Button fx:id="deleteAllCopiesButton" text="Supprimer toutes les copies" onAction="#deleteAllCopies"/>
             <Button fx:id="anonymiseButton" text="Anonymiser" onAction="#anonymise"/>
             <Button fx:id="deanonymiseButton" text="Désanonymiser" onAction="#deanonymise"/>
             <Button fx:id="anonymiseAllButton" text="Tout anonymiser" onAction="#anonymiseAll"/>
             <Button fx:id="deanonymiseAllButton" text="Tout désanonymiser" onAction="#deanonymiseAll"/>
-            <Button fx:id="flattenButton" text="Aperçu et aplatir" onAction="#flatten"/>
+            <Button fx:id="flattenButton" text="Aperçu et aplatir toutes les copies" onAction="#flatten"/>
+            <Button fx:id="exportCopyButton" text="Exporter cette copie" onAction="#exportCopy"/>
+            <Button fx:id="exportAllButton" text="Exporter toutes les copies" onAction="#exportAll"/>
         </FlowPane>
+        <Label fx:id="exportHint" styleClass="validation-hint" wrapText="true"
+               text="Pour exporter, configurez le dossier. Les copies sans association complète utiliseront le nom de leur dossier."/>
         <Label fx:id="sourceHint" styleClass="validation-hint" wrapText="true"
                text="Sélectionnez une évaluation puis configurez le dossier des copies dans Dossiers."/>
     </VBox>

@@ -1,29 +1,35 @@
 package ca.gestioncorrection.ui;
 
 import ca.gestioncorrection.persistence.Database;
-import ca.gestioncorrection.service.DocxExporter;
 import javafx.beans.binding.Bindings;
 import javafx.beans.binding.BooleanBinding;
 import javafx.fxml.FXML;
+import javafx.scene.Node;
 import javafx.scene.control.Button;
+import javafx.scene.control.ButtonType;
 import javafx.scene.control.ComboBox;
+import javafx.scene.control.Dialog;
+import javafx.scene.control.ListCell;
 import javafx.scene.control.ListView;
 import javafx.scene.control.Label;
+import javafx.scene.control.TextField;
 import javafx.scene.control.Tooltip;
+import javafx.scene.input.MouseButton;
+import javafx.scene.input.MouseEvent;
+import javafx.scene.layout.FlowPane;
+import javafx.scene.layout.VBox;
 import javafx.stage.Stage;
 
-import java.nio.file.Path;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.ArrayList;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
 
 /**
- * Gère la sélection des blocs et commentaires, les notes manuelles et les exports.
+ * Gère la sélection des blocs, commentaires et déductions, les notes manuelles et les exports.
  *
  * @author AI
  */
@@ -32,16 +38,27 @@ public class GradingController extends ViewSupport {
     @FXML private ListView<Row> gradingCriteria;
     @FXML private ListView<Row> gradingBlocks;
     @FXML private ListView<Row> comments;
-    @FXML private ListView<Row> scores;
-    @FXML private Button selectBlockButton;
+    @FXML private ListView<Row> deductions;
+    @FXML private VBox deductionsPane;
+    @FXML private TextField criterionPoints;
+    @FXML private FlowPane quickPoints;
+    @FXML private Label criterionPointsHint;
+    @FXML private Label copyTotal;
     @FXML private Button addCommentButton;
     @FXML private Button editCommentButton;
+    @FXML private Button deleteCommentButton;
     @FXML private Button toggleCommentButton;
     @FXML private Button overrideCommentButton;
-    @FXML private Button setScoreButton;
-    @FXML private Button exportCopyButton;
-    @FXML private Button exportAllButton;
-    @FXML private Label exportHint;
+    @FXML private Button addDeductionButton;
+    @FXML private Button editDeductionButton;
+    @FXML private Button deleteDeductionButton;
+    @FXML private Button toggleDeductionButton;
+    @FXML private Button overrideDeductionButton;
+    @FXML private Button manageDeductionsButton;
+    @FXML private Button previousCopyButton;
+    @FXML private Button nextCopyButton;
+    private Dialog<Void> deductionsDialog;
+    private final List<Button> quickPointButtons = new ArrayList<>();
     private boolean refreshing;
 
     /** Crée le contrôleur instancié par le chargeur FXML. */
@@ -51,82 +68,109 @@ public class GradingController extends ViewSupport {
     @Override
     void configure(MainController main, Database db, Stage stage) {
         super.configure(main, db, stage);
-        wrapRows(gradingCriteria);
-        wrapRows(gradingBlocks);
+        wrapRows(gradingCriteria, row -> false, row -> number(row.data(), "points_entered") == 0);
+        wrapRows(gradingBlocks, row -> number(row.data(), "selected") != 0);
+        wrapRows(comments, row -> row.data().get("selected") != null);
+        wrapRows(deductions, row -> row.data().get("selected") != null);
         BooleanBinding noEvaluation = main.evaluationProperty().isNull();
         BooleanBinding noCopy = gradingCopy.valueProperty().isNull();
         BooleanBinding noCriterion = gradingCriteria.getSelectionModel().selectedItemProperty().isNull();
-        BooleanBinding noBlock = gradingBlocks.getSelectionModel().selectedItemProperty().isNull();
         BooleanBinding noComment = comments.getSelectionModel().selectedItemProperty().isNull();
-        BooleanBinding noScore = scores.getSelectionModel().selectedItemProperty().isNull();
-        BooleanBinding blockNotChosen = Bindings.createBooleanBinding(() -> {
-            Row block = gradingBlocks.getSelectionModel().getSelectedItem();
-            return block == null || block.data().get("selected") == null
-                    || number(block.data(), "selected") != block.id();
-        }, gradingBlocks.getSelectionModel().selectedItemProperty());
+        BooleanBinding noDeduction = deductions.getSelectionModel().selectedItemProperty().isNull();
+        BooleanBinding invalidCriterionPoints = Bindings.createBooleanBinding(
+                () -> !criterionPoints.getText().isBlank() && !validDecimal(criterionPoints.getText(), true),
+                criterionPoints.textProperty());
         BooleanBinding commentNotChosen = Bindings.createBooleanBinding(() -> {
             Row comment = comments.getSelectionModel().getSelectedItem();
             return comment == null || comment.data().get("selected") == null;
         }, comments.getSelectionModel().selectedItemProperty());
-        BooleanBinding noExportPath = Bindings.createBooleanBinding(
-                () -> main.currentEvaluation() == null || text(main.currentEvaluation().data(), "exports").isBlank(),
-                main.evaluationProperty());
-        BooleanBinding invalidCopyName = Bindings.createBooleanBinding(
-                () -> !hasValidExportName(gradingCopy.getValue()), gradingCopy.valueProperty());
-        BooleanBinding invalidBatch = Bindings.createBooleanBinding(
-                () -> !hasDistinctExportNames(), gradingCopy.getItems());
-
+        BooleanBinding deductionNotChosen = Bindings.createBooleanBinding(() -> {
+            Row deduction = deductions.getSelectionModel().getSelectedItem();
+            return deduction == null || deduction.data().get("selected") == null;
+        }, deductions.getSelectionModel().selectedItemProperty());
+        BooleanBinding noPreviousCopy = Bindings.createBooleanBinding(
+                () -> gradingCopy.getSelectionModel().getSelectedIndex() <= 0,
+                gradingCopy.getSelectionModel().selectedIndexProperty());
+        BooleanBinding noNextCopy = Bindings.createBooleanBinding(() -> {
+            int index = gradingCopy.getSelectionModel().getSelectedIndex();
+            return index < 0 || index >= gradingCopy.getItems().size() - 1;
+        }, gradingCopy.getSelectionModel().selectedIndexProperty(), gradingCopy.getItems());
         gradingCopy.disableProperty().bind(noEvaluation.or(Bindings.isEmpty(gradingCopy.getItems())));
         gradingCriteria.disableProperty().bind(noEvaluation.or(noCopy));
-        scores.disableProperty().bind(noEvaluation.or(noCopy));
         gradingBlocks.disableProperty().bind(noEvaluation.or(noCopy).or(noCriterion));
-        comments.disableProperty().bind(noEvaluation.or(noCopy).or(noCriterion).or(noBlock));
-        selectBlockButton.disableProperty().bind(noEvaluation.or(noCopy).or(noCriterion).or(noBlock).or(blockNotChosen.not()));
-        addCommentButton.disableProperty().bind(noEvaluation.or(noCopy).or(noCriterion).or(noBlock));
-        editCommentButton.disableProperty().bind(noEvaluation.or(noCopy).or(noCriterion).or(noBlock).or(noComment));
-        toggleCommentButton.disableProperty().bind(noEvaluation.or(noCopy).or(noCriterion).or(noBlock).or(noComment).or(blockNotChosen));
-        overrideCommentButton.disableProperty().bind(noEvaluation.or(noCopy).or(noCriterion).or(noBlock).or(noComment).or(blockNotChosen).or(commentNotChosen));
-        setScoreButton.disableProperty().bind(noEvaluation.or(noCopy).or(noScore));
-        exportCopyButton.disableProperty().bind(noExportPath.or(invalidCopyName));
-        exportAllButton.disableProperty().bind(noExportPath.or(invalidBatch));
-        exportHint.visibleProperty().bind(exportCopyButton.disableProperty().or(exportAllButton.disableProperty()));
-        exportHint.managedProperty().bind(exportHint.visibleProperty());
-        exportCopyButton.setTooltip(new Tooltip("Configurer le dossier d'export et renseigner un nom et un prénom valides."));
-        exportAllButton.setTooltip(new Tooltip("Configurer le dossier d'export et renseigner des noms et prénoms valides et distincts pour toutes les copies."));
+        comments.disableProperty().bind(noEvaluation.or(noCopy).or(noCriterion));
+        deductions.disableProperty().bind(noEvaluation.or(noCopy));
+        criterionPoints.disableProperty().bind(noEvaluation.or(noCopy).or(noCriterion));
+        quickPoints.disableProperty().bind(noEvaluation.or(noCopy).or(noCriterion));
+        criterionPointsHint.visibleProperty().bind(invalidCriterionPoints);
+        criterionPointsHint.managedProperty().bind(criterionPointsHint.visibleProperty());
+        addCommentButton.disableProperty().bind(noEvaluation.or(noCopy).or(noCriterion));
+        editCommentButton.disableProperty().bind(noEvaluation.or(noCopy).or(noCriterion).or(noComment));
+        deleteCommentButton.disableProperty().bind(noEvaluation.or(noCopy).or(noCriterion).or(noComment));
+        toggleCommentButton.disableProperty().bind(noEvaluation.or(noCopy).or(noCriterion).or(noComment));
+        overrideCommentButton.disableProperty().bind(noEvaluation.or(noCopy).or(noCriterion).or(noComment).or(commentNotChosen));
+        addDeductionButton.disableProperty().bind(noEvaluation.or(noCopy));
+        editDeductionButton.disableProperty().bind(noEvaluation.or(noCopy).or(noDeduction));
+        deleteDeductionButton.disableProperty().bind(noEvaluation.or(noCopy).or(noDeduction));
+        toggleDeductionButton.disableProperty().bind(noEvaluation.or(noCopy).or(noDeduction));
+        overrideDeductionButton.disableProperty().bind(
+                noEvaluation.or(noCopy).or(noDeduction).or(deductionNotChosen));
+        manageDeductionsButton.disableProperty().bind(noEvaluation.or(noCopy));
+        previousCopyButton.disableProperty().bind(noEvaluation.or(noCopy).or(noPreviousCopy));
+        nextCopyButton.disableProperty().bind(noEvaluation.or(noCopy).or(noNextCopy));
         gradingCopy.valueProperty().addListener((observable, oldValue, newValue) -> {
             if (!main.isLoading() && !refreshing && !Objects.equals(main.selectedCopy(), newValue)) {
                 main.selectCopy(newValue);
             }
         });
         gradingCriteria.getSelectionModel().selectedItemProperty().addListener((observable, oldValue, newValue) -> {
+            updateQuickPointButtons(newValue);
             if (!main.isLoading() && !refreshing) safe(this::loadBlocks);
         });
-        gradingBlocks.getSelectionModel().selectedItemProperty().addListener((observable, oldValue, newValue) -> {
-            if (!main.isLoading() && !refreshing) safe(this::loadComments);
+        gradingBlocks.setOnMouseClicked(this::handleBlockClick);
+        comments.setOnMouseClicked(this::handleCommentClick);
+        deductions.setOnMouseClicked(this::handleDeductionClick);
+        for (int percentage = 100; percentage >= 0; percentage -= 10) {
+            int selectedPercentage = percentage;
+            Button button = new Button("—");
+            button.setTooltip(new Tooltip(percentage + "% de la pondération"));
+            button.setOnAction(event -> safe(() -> applyQuickPoints(selectedPercentage)));
+            quickPointButtons.add(button);
+            quickPoints.getChildren().add(button);
+        }
+        updateQuickPointButtons(gradingCriteria.getSelectionModel().getSelectedItem());
+        criterionPoints.textProperty().addListener((observable, oldValue, newValue) -> {
+            if (refreshing || main.isLoading() || gradingCriteria.getSelectionModel().getSelectedItem() == null
+                    || main.selectedCopy() == null) return;
+            if (newValue.isBlank() || validDecimal(newValue, true)) safe(() -> saveCriterionPoints(newValue));
         });
     }
 
-    /** Vérifie qu'une copie possède un nom de fichier accepté par l'exporteur. */
-    private boolean hasValidExportName(Row copy) {
-        if (copy == null) return false;
-        try {
-            DocxExporter.filename(text(copy.data(), "nom"), text(copy.data(), "prenom"));
-            return true;
-        } catch (IllegalArgumentException exception) {
-            return false;
-        }
+    /** Bascule le choix persistant quand l'utilisateur clique une cellule de bloc. */
+    private void handleBlockClick(MouseEvent event) {
+        Row block = clickedRow(event);
+        if (block != null) safe(() -> toggleBlockSelection(block));
     }
 
-    /** Vérifie que le lot n'est pas vide et ne contient aucun nom de fichier invalide ou dupliqué. */
-    private boolean hasDistinctExportNames() {
-        if (gradingCopy.getItems().isEmpty()) return false;
-        Set<String> names = new HashSet<>();
-        for (Row copy : gradingCopy.getItems()) {
-            if (!hasValidExportName(copy)) return false;
-            String filename = DocxExporter.filename(text(copy.data(), "nom"), text(copy.data(), "prenom"));
-            if (!names.add(filename)) return false;
-        }
-        return true;
+    /** Bascule directement le commentaire lorsque l'utilisateur clique sa ligne. */
+    private void handleCommentClick(MouseEvent event) {
+        Row comment = clickedRow(event);
+        if (comment != null) safe(() -> changeCommentSelection(comment));
+    }
+
+    /** Bascule directement la déduction lorsque l'utilisateur clique sa ligne. */
+    private void handleDeductionClick(MouseEvent event) {
+        Row deduction = clickedRow(event);
+        if (deduction != null) safe(() -> changeDeductionSelection(deduction));
+    }
+
+    /** Retourne la ligne activée par un clic primaire simple, ou {@code null} sinon. */
+    private Row clickedRow(MouseEvent event) {
+        if (event.getButton() != MouseButton.PRIMARY || event.getClickCount() != 1
+                || event.getPickResult() == null || main.isLoading() || refreshing) return null;
+        Node target = event.getPickResult().getIntersectedNode();
+        while (target != null && !(target instanceof ListCell<?>)) target = target.getParent();
+        return target instanceof ListCell<?> cell && cell.getItem() instanceof Row row ? row : null;
     }
 
     /** Synchronise la liste des copies de correction avec celle de l'onglet Copies. */
@@ -154,41 +198,36 @@ public class GradingController extends ViewSupport {
                 gradingCriteria.getItems().clear();
                 gradingBlocks.getItems().clear();
                 comments.getItems().clear();
-                scores.getItems().clear();
+                deductions.getItems().clear();
+                criterionPoints.clear();
+                copyTotal.setText("Note totale : —");
                 return;
             }
             long evaluation = main.evaluationId();
-            setRows(gradingCriteria, rows(
-                    "SELECT c.*, ch.bloc_id FROM critere c LEFT JOIN choix ch ON ch.critere_id=c.id AND ch.copie_id=? WHERE c.evaluation_id=? ORDER BY c.region,c.id",
-                    row -> (row.get("bloc_id") == null ? "[ ] " : "[X] ")
-                            + (text(row, "region").isBlank() ? "" : text(row, "region") + " — ")
-                            + text(row, "nom") + "\nIndicateurs : " + text(row, "indicateur"),
-                    copy.id(), evaluation));
-
-            List<Row> scoreRows = new ArrayList<>();
-            Set<String> regions = new HashSet<>();
-            for (Map<String, Object> criterion : db.query("SELECT * FROM critere WHERE evaluation_id=? ORDER BY region,id", evaluation)) {
-                String region = text(criterion, "region");
-                long criterionId = number(criterion, "id");
-                if (!region.isBlank() && regions.add(region)) {
-                    scoreRows.add(scoreRow(copy.id(), -criterionId, "R:" + region, "Région : " + region));
-                }
-                scoreRows.add(scoreRow(copy.id(), criterionId, "C:" + criterionId, "Critère : " + text(criterion, "nom")));
-            }
-            setRows(scores, scoreRows);
+            loadCriteria(copy, evaluation);
+            loadDeductions(copy, evaluation);
+            loadCopyTotal(copy, evaluation);
         } finally {
             refreshing = false;
         }
         loadBlocks();
     }
 
-    /** Construit une ligne de note manuelle à partir de sa clé de région ou de critère. */
-    private Row scoreRow(long copy, long rowId, String key, String label) throws Exception {
-        List<Map<String, Object>> value = db.query("SELECT points FROM note WHERE copie_id=? AND cible=?", copy, key);
-        Map<String, Object> data = new HashMap<>();
-        data.put("key", key);
-        data.put("points", value.isEmpty() ? "" : value.get(0).get("points"));
-        return new Row(rowId, label + " — " + (value.isEmpty() ? "non saisis" : text(value.get(0), "points")), data);
+    /** Recharge les critères et indique lesquels possèdent une note explicite pour cette copie. */
+    private void loadCriteria(Row copy, long evaluation) throws Exception {
+        setRows(gradingCriteria, rows(
+                "SELECT c.*, CASE WHEN EXISTS (SELECT 1 FROM choix ch WHERE ch.critere_id=c.id "
+                        + "AND ch.copie_id=?) THEN 1 ELSE 0 END selected, "
+                        + "CASE WHEN EXISTS (SELECT 1 FROM note n WHERE n.copie_id=? "
+                        + "AND n.cible='C:'||c.id) THEN 1 ELSE 0 END points_entered "
+                        + "FROM critere c WHERE c.evaluation_id=? ORDER BY c.region,c.id",
+                row -> (number(row, "selected") == 0 ? "[ ] " : "[X] ")
+                        + (text(row, "region").isBlank() ? "" : text(row, "region") + " — ")
+                        + text(row, "nom") + "\nPoints : " + formatPoints(
+                        ((Number) row.get("ponderation")).doubleValue())
+                        + "\nIndicateurs : " + text(row, "indicateur"),
+                copy.id(), copy.id(), evaluation));
+        updateQuickPointButtons(gradingCriteria.getSelectionModel().getSelectedItem());
     }
 
     /** Recharge les blocs du critère sélectionné et marque celui choisi pour la copie. */
@@ -198,15 +237,26 @@ public class GradingController extends ViewSupport {
         if (criterion == null || copy == null) {
             gradingBlocks.getItems().clear();
             comments.getItems().clear();
+            criterionPoints.clear();
             return;
         }
+        double weight = ((Number) criterion.data().get("ponderation")).doubleValue();
         List<Row> blocks = rows(
-                "SELECT b.*,n.nom niveau,n.minimum,n.maximum,ch.bloc_id selected FROM bloc b JOIN niveau n ON n.id=b.niveau_id LEFT JOIN choix ch ON ch.critere_id=b.critere_id AND ch.copie_id=? WHERE b.critere_id=? ORDER BY n.minimum,b.id",
-                row -> (row.get("selected") != null && number(row, "selected") == number(row, "id") ? "[X] " : "[ ] ")
-                        + text(row, "niveau") + " [" + text(row, "minimum") + " – "
-                        + text(row, "maximum") + "] : " + text(row, "texte"), copy.id(), criterion.id());
+                "SELECT b.*,n.nom niveau,n.minimum,n.maximum,CASE WHEN EXISTS (SELECT 1 FROM choix ch "
+                        + "WHERE ch.bloc_id=b.id AND ch.copie_id=?) THEN 1 ELSE 0 END selected "
+                        + "FROM bloc b JOIN niveau n ON n.id=b.niveau_id WHERE b.critere_id=? "
+                        + "ORDER BY n.minimum,b.id",
+                row -> text(row, "niveau") + " [" + formatPoints(((Number) row.get("minimum")).doubleValue())
+                        + " – " + formatPoints(((Number) row.get("maximum")).doubleValue()) + "]"
+                        + " — critère [" + formatPoints(((Number) row.get("minimum")).doubleValue() * weight / 100)
+                        + " – " + formatPoints(((Number) row.get("maximum")).doubleValue() * weight / 100)
+                        + "] : " + text(row, "texte"), copy.id(), criterion.id());
+        List<Map<String, Object>> score = db.query("SELECT points FROM note WHERE copie_id=? AND cible=?",
+                copy.id(), "C:" + criterion.id());
         refreshing = true;
         try {
+            criterionPoints.setText(score.isEmpty() ? ""
+                    : formatPoints(((Number) score.get(0).get("points")).doubleValue()));
             setRows(gradingBlocks, blocks);
         } finally {
             refreshing = false;
@@ -214,60 +264,152 @@ public class GradingController extends ViewSupport {
         loadComments();
     }
 
-    /** Recharge les commentaires du bloc et leur sélection pour la copie. */
+    /** Recharge les commentaires du critère et leur sélection pour la copie. */
     private void loadComments() throws Exception {
-        Row block = gradingBlocks.getSelectionModel().getSelectedItem();
+        Row criterion = gradingCriteria.getSelectionModel().getSelectedItem();
         Row copy = main.selectedCopy();
-        if (block == null || copy == null) {
+        if (criterion == null || copy == null) {
             comments.getItems().clear();
             return;
         }
         setRows(comments, rows(
-                "SELECT c.*,cc.copie_id selected,cc.perte_override FROM commentaire c LEFT JOIN commentaire_choisi cc ON cc.commentaire_id=c.id AND cc.copie_id=? WHERE c.bloc_id=? ORDER BY c.id",
-                row -> (row.get("selected") == null ? "[ ] " : "[X] ") + text(row, "texte") + " | perte : "
-                        + (row.get("perte_override") == null ? text(row, "perte")
-                        : text(row, "perte_override") + " (personnalisée)"), copy.id(), block.id()));
+                "SELECT c.*,cc.copie_id selected,cc.perte_override FROM commentaire c LEFT JOIN commentaire_choisi cc ON cc.commentaire_id=c.id AND cc.copie_id=? WHERE c.critere_id=? ORDER BY c.id",
+                row -> (row.get("selected") == null ? "[ ] " : "[X] ")
+                        + formatLoss(row.get("perte_override") == null
+                                ? row.get("perte") : row.get("perte_override"))
+                        + " " + text(row, "texte"),
+                copy.id(), criterion.id()));
     }
 
-    /** Enregistre le bloc choisi pour le critère courant. */
-    @FXML private void selectBlock() { safe(this::saveBlockSelection); }
-    /** Crée un commentaire réutilisable pour le bloc affiché. */
+    /** Recharge les commentaires de déduction communs et leur sélection pour la copie. */
+    private void loadDeductions(Row copy, long evaluation) throws Exception {
+        setRows(deductions, rows(
+                "SELECT d.*,dc.copie_id selected,dc.perte_override FROM deduction d "
+                        + "LEFT JOIN deduction_choisie dc ON dc.deduction_id=d.id AND dc.copie_id=? "
+                        + "WHERE d.evaluation_id=? ORDER BY d.id",
+                row -> (row.get("selected") == null ? "[ ] " : "[X] ")
+                        + formatLoss(row.get("perte_override") == null
+                                ? row.get("perte") : row.get("perte_override"))
+                        + " " + text(row, "texte"),
+                copy.id(), evaluation));
+    }
+
+    /** Calcule la note nette et son pourcentage lorsque la grille n'est pas sur 100 points. */
+    private void loadCopyTotal(Row copy, long evaluation) throws Exception {
+        BigDecimal score = new BigDecimal(db.query(
+                "SELECT COALESCE(SUM(points),0) total FROM note WHERE copie_id=? AND cible LIKE 'C:%'",
+                copy.id()).get(0).get("total").toString());
+        BigDecimal deduction = new BigDecimal(db.query(
+                "SELECT COALESCE(SUM(COALESCE(dc.perte_override,d.perte)),0) total "
+                        + "FROM deduction_choisie dc JOIN deduction d ON d.id=dc.deduction_id "
+                        + "WHERE dc.copie_id=?", copy.id()).get(0).get("total").toString());
+        BigDecimal maximum = new BigDecimal(db.query(
+                "SELECT COALESCE(SUM(ponderation),0) total FROM critere WHERE evaluation_id=?",
+                evaluation).get(0).get("total").toString());
+        BigDecimal total = score.subtract(deduction);
+        String label = "Note totale : " + formatNumber(total) + " points";
+        if (maximum.signum() > 0 && maximum.compareTo(BigDecimal.valueOf(100)) != 0) {
+            BigDecimal percentage = total.multiply(BigDecimal.valueOf(100))
+                    .divide(maximum, 1, RoundingMode.HALF_UP).stripTrailingZeros();
+            label += " (" + formatNumber(percentage) + " %)";
+        }
+        copyTotal.setText(label);
+    }
+
+    private static String formatLoss(Object loss) {
+        return "(" + new BigDecimal(loss.toString()).abs().negate().stripTrailingZeros().toPlainString() + ")";
+    }
+
+    /** Crée un commentaire réutilisable pour le critère affiché. */
     @FXML private void addComment() { safe(this::createComment); }
     /** Modifie le modèle de commentaire sélectionné. */
     @FXML private void editComment() { safe(this::modifyComment); }
+    /** Supprime le modèle sélectionné et ses utilisations dans toutes les copies. */
+    @FXML private void deleteComment() { safe(this::removeComment); }
     /** Active ou retire le commentaire pour la copie courante. */
-    @FXML private void toggleComment() { safe(this::changeCommentSelection); }
+    @FXML private void toggleComment() {
+        safe(() -> changeCommentSelection(comments.getSelectionModel().getSelectedItem()));
+    }
     /** Ouvre la saisie d'une perte propre à cette copie. */
     @FXML private void overrideComment() { safe(this::customizeCommentLoss); }
-    /** Ouvre la saisie manuelle des points sélectionnés. */
-    @FXML private void setScore() { safe(this::saveScore); }
-    /** Exporte la grille de la copie sélectionnée. */
-    @FXML private void exportCopy() { safe(this::exportSelectedCopy); }
-    /** Exporte les grilles de toutes les copies après confirmation. */
-    @FXML private void exportAll() { safe(this::exportAllCopies); }
+    /** Crée un commentaire réutilisable dans la catégorie distincte des déductions. */
+    @FXML private void addDeduction() { safe(this::createDeduction); }
+    /** Modifie un modèle de déduction partagé par l'évaluation. */
+    @FXML private void editDeduction() { safe(this::modifyDeduction); }
+    /** Supprime un modèle de déduction et ses utilisations dans toutes les copies. */
+    @FXML private void deleteDeduction() { safe(this::removeDeduction); }
+    /** Active ou retire une déduction pour la copie courante. */
+    @FXML private void toggleDeduction() {
+        safe(() -> changeDeductionSelection(deductions.getSelectionModel().getSelectedItem()));
+    }
+    /** Ouvre la saisie d'une perte de déduction propre à cette copie. */
+    @FXML private void overrideDeduction() { safe(this::customizeDeductionLoss); }
+    /** Ouvre la fenêtre de gestion des déductions de la copie sélectionnée. */
+    @FXML private void manageDeductions() { safe(this::showDeductions); }
+    /** Sélectionne la copie précédente dans la liste. */
+    @FXML private void previousCopy() { selectAdjacentCopy(-1); }
+    /** Sélectionne la copie suivante dans la liste. */
+    @FXML private void nextCopy() { selectAdjacentCopy(1); }
 
-    /** Remplace le bloc et retire les anciens commentaires dans une même transaction. */
-    private void saveBlockSelection() throws Exception {
+    private void selectAdjacentCopy(int offset) {
+        int index = gradingCopy.getSelectionModel().getSelectedIndex() + offset;
+        if (index >= 0 && index < gradingCopy.getItems().size()) {
+            gradingCopy.getSelectionModel().select(index);
+        }
+    }
+
+    /** Affiche les déductions dans une fenêtre modale rattachée à l'application. */
+    private void showDeductions() throws Exception {
+        Row copy = main.selectedCopy();
+        id(copy, "Sélectionnez une copie.");
+        loadDeductions(copy, main.evaluationId());
+        if (deductionsDialog == null) {
+            Dialog<Void> dialog = new Dialog<>();
+            UiStyles.apply(dialog.getDialogPane());
+            dialog.initOwner(stage);
+            dialog.setTitle("Déductions");
+            dialog.setHeaderText("Déductions de la copie sélectionnée");
+            dialog.getDialogPane().getButtonTypes().add(ButtonType.CLOSE);
+            if (!(deductionsPane.getParent() instanceof VBox parent)) {
+                throw new IllegalStateException("La fenêtre de déductions ne peut pas être initialisée.");
+            }
+            parent.getChildren().remove(deductionsPane);
+            deductionsPane.setVisible(true);
+            deductionsPane.setManaged(true);
+            dialog.getDialogPane().setContent(deductionsPane);
+            deductionsDialog = dialog;
+        }
+        deductionsDialog.showAndWait();
+    }
+
+    /** Bascule le choix du bloc pour la copie sans modifier les commentaires du critère. */
+    private void toggleBlockSelection(Row block) throws Exception {
         Row criterion = gradingCriteria.getSelectionModel().getSelectedItem();
-        Row block = gradingBlocks.getSelectionModel().getSelectedItem();
         Row copy = main.selectedCopy();
         id(criterion, "Sélectionnez un critère.");
         id(block, "Sélectionnez un bloc.");
         id(copy, "Sélectionnez une copie.");
-        List<Map<String, Object>> old = db.query("SELECT bloc_id FROM choix WHERE copie_id=? AND critere_id=?",
-                copy.id(), criterion.id());
-        if (!old.isEmpty() && number(old.get(0), "bloc_id") != block.id()
-                && !confirm("Changer de bloc", "Les commentaires sélectionnés pour l'ancien bloc seront retirés. Continuer ?")) return;
+        if (number(block.data(), "critere_id") != criterion.id()) {
+            throw new IllegalArgumentException("Le bloc ne correspond pas au critère sélectionné.");
+        }
+        boolean remove = number(block.data(), "selected") != 0;
 
         db.beginTransaction();
         try {
-            db.execute("DELETE FROM commentaire_choisi WHERE copie_id=? AND commentaire_id IN (SELECT cm.id FROM commentaire cm JOIN bloc b ON b.id=cm.bloc_id WHERE b.critere_id=? AND b.id<>?)",
-                    copy.id(), criterion.id(), block.id());
-            db.execute("INSERT INTO choix(copie_id,critere_id,bloc_id) VALUES(?,?,?) ON CONFLICT(copie_id,critere_id) DO UPDATE SET bloc_id=excluded.bloc_id",
-                    copy.id(), criterion.id(), block.id());
+            if (remove) {
+                db.execute("DELETE FROM choix WHERE copie_id=? AND critere_id=? AND bloc_id=?",
+                        copy.id(), criterion.id(), block.id());
+            } else {
+                db.execute("INSERT OR IGNORE INTO choix(copie_id,critere_id,bloc_id) VALUES(?,?,?)",
+                        copy.id(), criterion.id(), block.id());
+            }
             db.commit();
         } catch (Exception exception) {
-            db.rollback();
+            try {
+                db.rollback();
+            } catch (Exception rollbackFailure) {
+                exception.addSuppressed(rollbackFailure);
+            }
             throw exception;
         } finally {
             db.endTransaction();
@@ -275,16 +417,16 @@ public class GradingController extends ViewSupport {
         refresh();
     }
 
-    /** Ajoute un commentaire et sa perte commune au bloc sélectionné. */
+    /** Ajoute un commentaire et sa perte commune au critère sélectionné. */
     private void createComment() throws Exception {
-        Row block = gradingBlocks.getSelectionModel().getSelectedItem();
-        id(block, "Sélectionnez un bloc.");
+        Row criterion = gradingCriteria.getSelectionModel().getSelectedItem();
+        id(criterion, "Sélectionnez un critère.");
         Optional<List<String>> fields = form("Nouveau commentaire réutilisable",
                 new String[]{"Texte du commentaire", "Perte commune"},
                 values -> notBlank(values.get(0)) && validDecimal(values.get(1), true),
                 "Le texte est obligatoire et la perte doit être un nombre positif ou nul.", "", "0");
         if (fields.isEmpty()) return;
-        db.insert("INSERT INTO commentaire(bloc_id,texte,perte) VALUES(?,?,?)", block.id(),
+        db.insert("INSERT INTO commentaire(critere_id,texte,perte) VALUES(?,?,?)", criterion.id(),
                 required(fields.get().get(0), "Le texte"), decimal(fields.get().get(1), true));
         loadComments();
     }
@@ -306,20 +448,53 @@ public class GradingController extends ViewSupport {
         loadComments();
     }
 
-    /** Active ou retire un commentaire, uniquement si son bloc est choisi pour la copie. */
-    private void changeCommentSelection() throws Exception {
+    /** Supprime le commentaire sélectionné et les personnalisations liées dans une transaction. */
+    private void removeComment() throws Exception {
         Row comment = comments.getSelectionModel().getSelectedItem();
-        Row block = gradingBlocks.getSelectionModel().getSelectedItem();
+        Row criterion = gradingCriteria.getSelectionModel().getSelectedItem();
+        id(comment, "Sélectionnez un commentaire.");
+        id(criterion, "Sélectionnez un critère.");
+        if (number(comment.data(), "critere_id") != criterion.id()) {
+            throw new IllegalArgumentException("Le commentaire ne correspond pas au critère sélectionné.");
+        }
+        long uses = ((Number) db.query("SELECT COUNT(*) AS total FROM commentaire_choisi WHERE commentaire_id=?",
+                comment.id()).get(0).get("total")).longValue();
+        String copies = uses == 1 ? "copie" : "copies";
+        if (!confirm("Supprimer le modèle",
+                "Le commentaire « " + text(comment.data(), "texte") + " » et ses utilisations dans "
+                        + uses + " " + copies + " seront supprimés définitivement. Continuer ?")) return;
+
+        db.beginTransaction();
+        try {
+            db.execute("DELETE FROM commentaire_choisi WHERE commentaire_id=?", comment.id());
+            db.execute("DELETE FROM commentaire WHERE id=? AND critere_id=?", comment.id(), criterion.id());
+            db.commit();
+        } catch (Exception exception) {
+            try {
+                db.rollback();
+            } catch (Exception rollbackFailure) {
+                exception.addSuppressed(rollbackFailure);
+            }
+            throw exception;
+        } finally {
+            db.endTransaction();
+        }
+        loadComments();
+    }
+
+    /** Active ou retire le commentaire pour la copie, indépendamment des blocs choisis. */
+    private void changeCommentSelection(Row comment) throws Exception {
+        Row criterion = gradingCriteria.getSelectionModel().getSelectedItem();
         Row copy = main.selectedCopy();
         id(comment, "Sélectionnez un commentaire.");
-        id(block, "Sélectionnez un bloc.");
+        id(criterion, "Sélectionnez un critère.");
         id(copy, "Sélectionnez une copie.");
+        if (number(comment.data(), "critere_id") != criterion.id()) {
+            throw new IllegalArgumentException("Le commentaire ne correspond pas au critère sélectionné.");
+        }
         if (comment.data().get("selected") != null) {
             db.execute("DELETE FROM commentaire_choisi WHERE copie_id=? AND commentaire_id=?", copy.id(), comment.id());
         } else {
-            if (db.query("SELECT 1 FROM choix WHERE copie_id=? AND bloc_id=?", copy.id(), block.id()).isEmpty()) {
-                throw new IllegalArgumentException("Sélectionnez d'abord ce bloc pour la copie.");
-            }
             db.insert("INSERT INTO commentaire_choisi(copie_id,commentaire_id) VALUES(?,?)", copy.id(), comment.id());
         }
         loadComments();
@@ -343,47 +518,162 @@ public class GradingController extends ViewSupport {
         loadComments();
     }
 
-    /** Enregistre les points saisis pour une région ou un critère, sans déductions automatiques. */
-    private void saveScore() throws Exception {
-        Row score = scores.getSelectionModel().getSelectedItem();
-        Row copy = main.selectedCopy();
-        id(score, "Sélectionnez une région ou un critère.");
-        id(copy, "Sélectionnez une copie.");
-        Optional<List<String>> fields = form("Points saisis manuellement",
-                new String[]{"Points (aucun calcul automatique)"},
-                values -> validDecimal(values.get(0), true), "Les points doivent être un nombre positif ou nul.",
-                text(score.data(), "points"));
+    /** Crée un commentaire de déduction réutilisable dans l'évaluation courante. */
+    private void createDeduction() throws Exception {
+        long evaluation = main.evaluationId();
+        Optional<List<String>> fields = form("Nouvelle déduction réutilisable",
+                new String[]{"Texte de la déduction", "Perte commune"},
+                values -> notBlank(values.get(0)) && validDecimal(values.get(1), true),
+                "Le texte est obligatoire et la perte doit être un nombre positif ou nul.", "", "0");
         if (fields.isEmpty()) return;
-        db.execute("INSERT INTO note(copie_id,cible,points) VALUES(?,?,?) ON CONFLICT(copie_id,cible) DO UPDATE SET points=excluded.points",
-                copy.id(), text(score.data(), "key"), decimal(fields.get().get(0), true));
-        refresh();
+        db.insert("INSERT INTO deduction(evaluation_id,texte,perte) VALUES(?,?,?)",
+                evaluation, required(fields.get().get(0), "Le texte"), decimal(fields.get().get(1), true));
+        loadDeductions(main.selectedCopy(), evaluation);
     }
 
-    /** Exporte un document pour la copie courante et affiche son chemin. */
-    private void exportSelectedCopy() throws Exception {
-        main.evaluationId();
-        Row copy = main.selectedCopy();
-        id(copy, "Sélectionnez une copie.");
-        Path result = new DocxExporter(db).export(main.currentEvaluation().data(), copy.data());
-        info("Grille exportée :\n" + result);
+    /** Modifie une déduction commune après confirmation de son effet sur les autres copies. */
+    private void modifyDeduction() throws Exception {
+        Row deduction = deductions.getSelectionModel().getSelectedItem();
+        id(deduction, "Sélectionnez une déduction.");
+        Optional<List<String>> fields = form("Modifier la déduction commune",
+                new String[]{"Texte de la déduction", "Perte commune"},
+                values -> notBlank(values.get(0)) && validDecimal(values.get(1), true),
+                "Le texte est obligatoire et la perte doit être un nombre positif ou nul.",
+                text(deduction.data(), "texte"), text(deduction.data(), "perte"));
+        if (fields.isEmpty()) return;
+        if (!confirm("Modifier le modèle",
+                "Cette modification s'applique à toutes les copies utilisant cette déduction, sauf les pertes personnalisées. Continuer ?")) return;
+        db.execute("UPDATE deduction SET texte=?,perte=? WHERE id=? AND evaluation_id=?",
+                required(fields.get().get(0), "Le texte"), decimal(fields.get().get(1), true),
+                deduction.id(), main.evaluationId());
+        loadDeductions(main.selectedCopy(), main.evaluationId());
+        loadCopyTotal(main.selectedCopy(), main.evaluationId());
     }
 
-    /** Exporte le lot et indique le nombre de documents créés si une erreur l'interrompt. */
-    private void exportAllCopies() throws Exception {
-        main.evaluationId();
-        List<Row> copies = main.copies();
-        if (copies.isEmpty()) throw new IllegalArgumentException("Aucune copie à exporter.");
-        if (!confirm("Exporter les grilles",
-                copies.size() + " grille(s) seront créées sans écraser les fichiers existants. Continuer ?")) return;
-        int completed = 0;
+    /** Supprime la déduction sélectionnée et ses personnalisations liées dans une transaction. */
+    private void removeDeduction() throws Exception {
+        Row deduction = deductions.getSelectionModel().getSelectedItem();
+        id(deduction, "Sélectionnez une déduction.");
+        long evaluation = main.evaluationId();
+        long uses = ((Number) db.query(
+                "SELECT COUNT(*) AS total FROM deduction_choisie WHERE deduction_id=?", deduction.id())
+                .get(0).get("total")).longValue();
+        String copies = uses == 1 ? "copie" : "copies";
+        if (!confirm("Supprimer le modèle",
+                "La déduction « " + text(deduction.data(), "texte") + " » et ses utilisations dans "
+                        + uses + " " + copies + " seront supprimées définitivement. Continuer ?")) return;
+
+        db.beginTransaction();
         try {
-            for (Row copy : copies) {
-                new DocxExporter(db).export(main.currentEvaluation().data(), copy.data());
-                completed++;
-            }
+            db.execute("DELETE FROM deduction_choisie WHERE deduction_id=?", deduction.id());
+            db.execute("DELETE FROM deduction WHERE id=? AND evaluation_id=?", deduction.id(), evaluation);
+            db.commit();
         } catch (Exception exception) {
-            throw new Exception(completed + " grille(s) exportées avant l'erreur : " + exception.getMessage(), exception);
+            try {
+                db.rollback();
+            } catch (Exception rollbackFailure) {
+                exception.addSuppressed(rollbackFailure);
+            }
+            throw exception;
+        } finally {
+            db.endTransaction();
         }
-        info(completed + " grille(s) exportées.");
+        loadDeductions(main.selectedCopy(), evaluation);
+        loadCopyTotal(main.selectedCopy(), evaluation);
     }
+
+    /** Active ou retire une déduction pour la copie courante. */
+    private void changeDeductionSelection(Row deduction) throws Exception {
+        Row copy = main.selectedCopy();
+        id(deduction, "Sélectionnez une déduction.");
+        id(copy, "Sélectionnez une copie.");
+        if (number(deduction.data(), "evaluation_id") != main.evaluationId()) {
+            throw new IllegalArgumentException("La déduction ne correspond pas à l'évaluation sélectionnée.");
+        }
+        if (deduction.data().get("selected") != null) {
+            db.execute("DELETE FROM deduction_choisie WHERE copie_id=? AND deduction_id=?",
+                    copy.id(), deduction.id());
+        } else {
+            db.insert("INSERT INTO deduction_choisie(copie_id,deduction_id) VALUES(?,?)",
+                    copy.id(), deduction.id());
+        }
+        loadDeductions(copy, main.evaluationId());
+        loadCopyTotal(copy, main.evaluationId());
+    }
+
+    /** Définit une perte locale ou rétablit la valeur commune de la déduction sélectionnée. */
+    private void customizeDeductionLoss() throws Exception {
+        Row deduction = deductions.getSelectionModel().getSelectedItem();
+        Row copy = main.selectedCopy();
+        id(deduction, "Sélectionnez une déduction.");
+        id(copy, "Sélectionnez une copie.");
+        if (deduction.data().get("selected") == null) {
+            throw new IllegalArgumentException("Activez d'abord cette déduction.");
+        }
+        Optional<List<String>> fields = form("Perte personnalisée pour cette copie",
+                new String[]{"Perte (vide pour rétablir la valeur commune)"},
+                values -> values.get(0).isBlank() || validDecimal(values.get(0), true),
+                "La perte doit être vide ou être un nombre positif ou nul.",
+                text(deduction.data(), "perte_override"));
+        if (fields.isEmpty()) return;
+        String value = fields.get().get(0).trim();
+        db.execute("UPDATE deduction_choisie SET perte_override=? WHERE copie_id=? AND deduction_id=?",
+                value.isEmpty() ? null : decimal(value, true), copy.id(), deduction.id());
+        loadDeductions(copy, main.evaluationId());
+        loadCopyTotal(copy, main.evaluationId());
+    }
+
+    /** Enregistre ou efface les points du critère dès que le champ est modifié. */
+    private void saveCriterionPoints(String value) throws Exception {
+        Row criterion = gradingCriteria.getSelectionModel().getSelectedItem();
+        Row copy = main.selectedCopy();
+        id(criterion, "Sélectionnez un critère.");
+        id(copy, "Sélectionnez une copie.");
+        if (value.isBlank()) {
+            db.execute("DELETE FROM note WHERE copie_id=? AND cible=?", copy.id(), "C:" + criterion.id());
+        } else {
+            if (!validDecimal(value, true)) {
+                throw new IllegalArgumentException("Les points doivent être un nombre positif ou nul.");
+            }
+            db.execute("INSERT INTO note(copie_id,cible,points) VALUES(?,?,?) ON CONFLICT(copie_id,cible) DO UPDATE SET points=excluded.points",
+                    copy.id(), "C:" + criterion.id(), decimal(value, true));
+        }
+        refreshing = true;
+        try {
+            loadCriteria(copy, main.evaluationId());
+        } finally {
+            refreshing = false;
+        }
+        loadCopyTotal(copy, main.evaluationId());
+    }
+
+    /** Convertit le pourcentage rapide choisi en points selon la pondération du critère. */
+    private void applyQuickPoints(int percentage) {
+        Row criterion = gradingCriteria.getSelectionModel().getSelectedItem();
+        id(criterion, "Sélectionnez un critère.");
+        BigDecimal weight = new BigDecimal(criterion.data().get("ponderation").toString());
+        BigDecimal points = weight.multiply(BigDecimal.valueOf(percentage))
+                .divide(BigDecimal.valueOf(100), 1, RoundingMode.HALF_UP);
+        criterionPoints.setText(formatNumber(points));
+    }
+
+    private void updateQuickPointButtons(Row criterion) {
+        if (criterion == null) {
+            quickPointButtons.forEach(button -> button.setText("—"));
+            return;
+        }
+        BigDecimal weight = new BigDecimal(criterion.data().get("ponderation").toString());
+        for (int index = 0; index < quickPointButtons.size(); index++) {
+            int percentage = 100 - index * 10;
+            BigDecimal points = weight.multiply(BigDecimal.valueOf(percentage))
+                    .divide(BigDecimal.valueOf(100), 1, RoundingMode.HALF_UP);
+            quickPointButtons.get(index).setText(formatNumber(points));
+        }
+    }
+
+    /** Formate un point avec au plus une décimale et un séparateur indépendant de la locale. */
+    private static String formatPoints(double value) {
+        return formatNumber(value);
+    }
+
 }

@@ -1,0 +1,9 @@
+Ajoute la possibilité de supprimer des commentaires
+
+Afficher la note totale dans la correction de la copie. Si le total des points de la grille n'est pas 100, affiche à côté le pourcentage
+
+Reconnait les fichiers aussi dans le format « Prénom Nom (numéro de DA) », affiche les dans le format « Nom, Prénom (DA) » et garde le bouton pour modifier cela manuellement. S'il n'y a pas de DA dans le nom du dossier, ignore cette information, mais permet de l'entrer manuellement.
+
+Tester que l'exportation fonctionne après avoir remplit la grille
+
+Indiquer, avec une couleur différente lorsque les points n'ont pas été saisi pour un critère. Une modication du champ (même pour entrer 0), correspond comme uen validation des points.

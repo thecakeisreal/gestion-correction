@@ -3,6 +3,7 @@ package ca.gestioncorrection.ui;
 import ca.gestioncorrection.persistence.Database;
 import javafx.beans.Observable;
 import javafx.beans.binding.Bindings;
+import javafx.css.PseudoClass;
 import javafx.fxml.FXMLLoader;
 import javafx.scene.control.*;
 import javafx.scene.layout.GridPane;
@@ -10,8 +11,13 @@ import javafx.scene.layout.VBox;
 import javafx.stage.Stage;
 
 import java.io.IOException;
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.text.DecimalFormat;
+import java.text.DecimalFormatSymbols;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -47,6 +53,19 @@ abstract class ViewSupport {
 
     /** Configure une liste de lignes pour envelopper leur libellé selon la largeur disponible. */
     protected static void wrapRows(ListView<Row> list) {
+        wrapRows(list, row -> false);
+    }
+
+    /** Configure une liste et met en évidence les lignes correspondant au prédicat fourni. */
+    protected static void wrapRows(ListView<Row> list, Predicate<Row> highlighted) {
+        wrapRows(list, highlighted, row -> false);
+    }
+
+    /** Configure une liste avec des états visuels pour les lignes choisies et incomplètes. */
+    protected static void wrapRows(ListView<Row> list, Predicate<Row> highlighted,
+                                   Predicate<Row> pointsMissing) {
+        PseudoClass highlightedState = PseudoClass.getPseudoClass("chosen");
+        PseudoClass pointsMissingState = PseudoClass.getPseudoClass("points-missing");
         list.setCellFactory(view -> new ListCell<>() {
             private final Label content = new Label();
 
@@ -67,6 +86,8 @@ abstract class ViewSupport {
                     content.setText(row.toString());
                     setGraphic(content);
                 }
+                pseudoClassStateChanged(highlightedState, !empty && row != null && highlighted.test(row));
+                pseudoClassStateChanged(pointsMissingState, !empty && row != null && pointsMissing.test(row));
             }
         });
     }
@@ -214,6 +235,13 @@ abstract class ViewSupport {
      */
     protected static String text(Map<String, Object> row, String key) {
         return Objects.toString(row.get(key), "");
+    }
+
+    /** Formate un nombre sans décimale s'il est entier et avec au plus une sinon. */
+    protected static String formatNumber(Object value) {
+        DecimalFormat format = new DecimalFormat("0.#", DecimalFormatSymbols.getInstance(Locale.ROOT));
+        format.setRoundingMode(RoundingMode.HALF_UP);
+        return format.format(new BigDecimal(value.toString()));
     }
 
     /**

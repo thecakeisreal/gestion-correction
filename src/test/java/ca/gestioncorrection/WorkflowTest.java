@@ -7,6 +7,7 @@ import ca.gestioncorrection.service.CopyFileService;
 import org.apache.poi.xwpf.usermodel.XWPFDocument;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.Connection;
@@ -74,6 +75,39 @@ class WorkflowTest {
         });
     }
 
+    /** Vérifie que les bases existantes reçoivent la colonne facultative du numéro de DA. */
+    @Test void migratesMissingStudentNumberColumn() throws Exception {
+        Path databaseFile = temp.resolve("legacy.db");
+        try (Database database = new Database(databaseFile, TEST_KEY)) {
+            database.execute("ALTER TABLE copie DROP COLUMN da");
+        }
+        try (Database database = new Database(databaseFile, TEST_KEY)) {
+            assertTrue(database.query("PRAGMA table_info(copie)").stream()
+                    .anyMatch(column -> "da".equals(column.get("name"))));
+        }
+    }
+
+    /** Migre les anciennes déductions numériques vers des commentaires sélectionnés par copie. */
+    @Test void migratesLegacyDeductionsToReusableComments() throws Exception {
+        Path databaseFile = temp.resolve("legacy-deduction.db");
+        long copy;
+        try (Database database = new Database(databaseFile, TEST_KEY)) {
+            long evaluation = evaluation(database, temp, temp);
+            copy = database.insert(
+                    "INSERT INTO copie(evaluation_id,dossier,original) VALUES(?,?,?)",
+                    evaluation, "copie", "copie");
+            database.insert("INSERT INTO note(copie_id,cible,points) VALUES(?,?,?)", copy, "D:", -2);
+        }
+        try (Database database = new Database(databaseFile, TEST_KEY)) {
+            assertTrue(database.query("SELECT points FROM note WHERE copie_id=? AND cible='D:'", copy).isEmpty());
+            Map<String, Object> migrated = database.query(
+                    "SELECT d.texte,dc.perte_override FROM deduction_choisie dc "
+                            + "JOIN deduction d ON d.id=dc.deduction_id WHERE dc.copie_id=?", copy).get(0);
+            assertEquals("Déduction antérieure", migrated.get("texte"));
+            assertEquals(2.0, ((Number) migrated.get("perte_override")).doubleValue());
+        }
+    }
+
     /** Refuse les clés invalides et ne restaure pas silencieusement une ancienne sauvegarde. */
     @Test void rejectsMissingKeyAndInterruptedMigration() throws Exception {
         Path env = temp.resolve(".env");
@@ -108,22 +142,120 @@ class WorkflowTest {
         }
     }
 
+    /** Vérifie la migration de l'ancienne clé unique et la prise en charge de choix multiples. */
+    @Test void migratesLegacyChoiceKeyToMultipleSelections() throws Exception {
+        Path databaseFile = temp.resolve("choices.db");
+        long copy;
+        long criterion;
+        long secondBlock;
+        try (Database db = new Database(databaseFile, TEST_KEY)) {
+            long evaluation = evaluation(db, temp, temp);
+            copy = db.insert("INSERT INTO copie(evaluation_id,dossier,original) VALUES(?,?,?)",
+                    evaluation, "copy", "copy");
+            long level = db.insert("INSERT INTO niveau(evaluation_id,nom,minimum,maximum) VALUES(?,?,?,?)",
+                    evaluation, "Niveau", 0, 100);
+            criterion = db.insert("INSERT INTO critere(evaluation_id,region,nom,indicateur,ponderation) VALUES(?,?,?,?,?)",
+                    evaluation, "", "Critère", "Indicateur", 10);
+            long firstBlock = db.insert("INSERT INTO bloc(critere_id,niveau_id,texte) VALUES(?,?,?)",
+                    criterion, level, "Premier");
+            secondBlock = db.insert("INSERT INTO bloc(critere_id,niveau_id,texte) VALUES(?,?,?)",
+                    criterion, level, "Deuxième");
+            db.execute("INSERT INTO choix(copie_id,critere_id,bloc_id) VALUES(?,?,?)", copy, criterion, firstBlock);
+            db.execute("ALTER TABLE choix RENAME TO choix_legacy");
+            db.execute("CREATE TABLE choix (copie_id INTEGER NOT NULL REFERENCES copie(id), "
+                    + "critere_id INTEGER NOT NULL REFERENCES critere(id), bloc_id INTEGER NOT NULL REFERENCES bloc(id), "
+                    + "PRIMARY KEY(copie_id,critere_id))");
+            db.execute("INSERT INTO choix SELECT copie_id,critere_id,bloc_id FROM choix_legacy");
+            db.execute("DROP TABLE choix_legacy");
+        }
+
+        try (Database db = new Database(databaseFile, TEST_KEY)) {
+            assertEquals(1, db.query("SELECT bloc_id FROM choix WHERE copie_id=? AND critere_id=?",
+                    copy, criterion).size());
+            db.execute("INSERT INTO choix(copie_id,critere_id,bloc_id) VALUES(?,?,?)",
+                    copy, criterion, secondBlock);
+            assertEquals(2, db.query("SELECT bloc_id FROM choix WHERE copie_id=? AND critere_id=?",
+                    copy, criterion).size());
+        }
+    }
+
+    /** Vérifie que les commentaires d'anciens blocs sont conservés au niveau du critère. */
+    @Test void migratesLegacyBlockCommentsToCriteria() throws Exception {
+        Path databaseFile = temp.resolve("comments.db");
+        long copy;
+        long criterion;
+        long comment;
+        try (Database db = new Database(databaseFile, TEST_KEY)) {
+            long evaluation = evaluation(db, temp, temp);
+            copy = db.insert("INSERT INTO copie(evaluation_id,dossier,original) VALUES(?,?,?)",
+                    evaluation, "copy", "copy");
+            long level = db.insert("INSERT INTO niveau(evaluation_id,nom,minimum,maximum) VALUES(?,?,?,?)",
+                    evaluation, "Niveau", 0, 100);
+            criterion = db.insert("INSERT INTO critere(evaluation_id,region,nom,indicateur,ponderation) VALUES(?,?,?,?,?)",
+                    evaluation, "", "Critère", "Indicateur", 10);
+            long block = db.insert("INSERT INTO bloc(critere_id,niveau_id,texte) VALUES(?,?,?)",
+                    criterion, level, "Bloc");
+            comment = 41;
+            db.execute("DROP TABLE commentaire_choisi");
+            db.execute("DROP TABLE commentaire");
+            db.execute("CREATE TABLE commentaire (id INTEGER PRIMARY KEY, bloc_id INTEGER NOT NULL "
+                    + "REFERENCES bloc(id), texte TEXT NOT NULL, perte REAL NOT NULL)");
+            db.execute("CREATE TABLE commentaire_choisi (copie_id INTEGER NOT NULL REFERENCES copie(id), "
+                    + "commentaire_id INTEGER NOT NULL REFERENCES commentaire(id), perte_override REAL, "
+                    + "PRIMARY KEY(copie_id,commentaire_id))");
+            db.execute("INSERT INTO commentaire(id,bloc_id,texte,perte) VALUES(?,?,?,?)",
+                    comment, block, "Commentaire hérité", 2);
+            db.execute("INSERT INTO commentaire_choisi(copie_id,commentaire_id,perte_override) VALUES(?,?,?)",
+                    copy, comment, 3);
+        }
+
+        try (Database db = new Database(databaseFile, TEST_KEY)) {
+            Map<String, Object> migrated = db.query("SELECT critere_id,texte,perte FROM commentaire WHERE id=?",
+                    comment).get(0);
+            assertEquals(criterion, ((Number) migrated.get("critere_id")).longValue());
+            assertEquals("Commentaire hérité", migrated.get("texte"));
+            assertEquals(2.0, ((Number) migrated.get("perte")).doubleValue());
+            assertEquals(3.0, ((Number) db.query(
+                    "SELECT perte_override FROM commentaire_choisi WHERE copie_id=? AND commentaire_id=?",
+                    copy, comment).get(0).get("perte_override")).doubleValue());
+            assertTrue(db.query("PRAGMA foreign_key_check").isEmpty());
+        }
+    }
+
     /** Vérifie l'import de 36 copies et la réversibilité sans écrasement des dossiers. */
     @Test void scans36CopiesAndReversesAnonymisationWithoutOverwrite() throws Exception {
         Path copies = Files.createDirectory(temp.resolve("copies"));
         for (int i = 0; i < 35; i++) Files.createDirectory(copies.resolve("Nom" + i + ", Prénom"));
         Files.createDirectory(copies.resolve("inconnu"));
+        Files.createDirectory(copies.resolve("Jean Tremblay (1234567)"));
+        Files.createDirectory(copies.resolve("Marie Curie"));
+        Path namedCopy = copies.resolve("Nom0, Prénom");
+        Files.writeString(namedCopy.resolve("Nom0, Prénom - travail.docx"), "document");
+        Files.writeString(namedCopy.resolve("travail final.pdf"), "autre document");
         try (Database db = new Database(temp.resolve("test.db"), TEST_KEY)) {
             long e = evaluation(db, copies, temp);
             CopyFileService service = new CopyFileService(db);
             service.scan(e, copies); service.scan(e, copies);
-            assertEquals(36, db.query("SELECT * FROM copie WHERE evaluation_id=?", e).size());
+            assertEquals(38, db.query("SELECT * FROM copie WHERE evaluation_id=?", e).size());
             Map<String,Object> copy = db.query("SELECT * FROM copie WHERE original=?", "Nom0, Prénom").get(0);
             assertEquals("Nom0", copy.get("nom")); assertEquals("Prénom", copy.get("prenom"));
+            Map<String,Object> studentWithDa = db.query("SELECT * FROM copie WHERE original=?",
+                    "Jean Tremblay (1234567)").get(0);
+            assertEquals("Tremblay", studentWithDa.get("nom"));
+            assertEquals("Jean", studentWithDa.get("prenom"));
+            assertEquals("1234567", studentWithDa.get("da"));
+            Map<String,Object> studentWithoutDa = db.query("SELECT * FROM copie WHERE original=?", "Marie Curie").get(0);
+            assertEquals("Curie", studentWithoutDa.get("nom"));
+            assertEquals("Marie", studentWithoutDa.get("prenom"));
+            assertEquals("", studentWithoutDa.get("da"));
             assertEquals("", db.query("SELECT nom FROM copie WHERE original='inconnu'").get(0).get("nom"));
             service.rename(copies, copy, true);
             Map<String,Object> anonymous = db.query("SELECT * FROM copie WHERE id=?", copy.get("id")).get(0);
-            assertTrue(Files.isDirectory(copies.resolve(anonymous.get("dossier").toString())));
+            String anonymousName = anonymous.get("dossier").toString();
+            assertTrue(anonymousName.matches("Copie-[A-Z0-9]{4}"));
+            assertTrue(Files.isDirectory(copies.resolve(anonymousName)));
+            assertTrue(Files.exists(copies.resolve(anonymousName).resolve(anonymousName + " - travail.docx")));
+            assertTrue(Files.exists(copies.resolve(anonymousName).resolve("travail final.pdf")));
             Files.createDirectory(copies.resolve("Nom0, Prénom"));
             assertThrows(Exception.class, () -> service.scan(e, copies));
             assertThrows(Exception.class, () -> service.rename(copies, anonymous, false));
@@ -131,7 +263,29 @@ class WorkflowTest {
             Files.delete(copies.resolve("Nom0, Prénom"));
             service.rename(copies, anonymous, false);
             assertTrue(Files.isDirectory(copies.resolve("Nom0, Prénom")));
+            assertTrue(Files.exists(copies.resolve("Nom0, Prénom").resolve("Nom0, Prénom - travail.docx")));
             assertEquals(0, ((Number) db.query("SELECT anonyme FROM copie WHERE id=?", copy.get("id")).get(0).get("anonyme")).intValue());
+        }
+    }
+
+    /** Vérifie que chaque anonymisation produit un alias unique de quatre caractères autorisés. */
+    @Test void anonymizedAliasesAreUniqueFourCharacterCodes() throws Exception {
+        Path copies = Files.createDirectory(temp.resolve("copies"));
+        for (int index = 0; index < 12; index++) {
+            Files.createDirectory(copies.resolve("Nom" + index + ", Prénom"));
+        }
+        try (Database db = new Database(temp.resolve("test.db"), TEST_KEY)) {
+            long evaluation = evaluation(db, copies, temp);
+            CopyFileService service = new CopyFileService(db);
+            service.scan(evaluation, copies);
+            for (Map<String, Object> copy : db.query("SELECT * FROM copie WHERE evaluation_id=?", evaluation)) {
+                service.rename(copies, copy, true);
+            }
+            List<String> aliases = db.query("SELECT dossier FROM copie WHERE evaluation_id=? ORDER BY dossier",
+                            evaluation).stream()
+                    .map(row -> row.get("dossier").toString()).toList();
+            assertEquals(12, aliases.stream().distinct().count());
+            assertTrue(aliases.stream().allMatch(alias -> alias.matches("Copie-[A-Z0-9]{4}")));
         }
     }
 
@@ -141,15 +295,87 @@ class WorkflowTest {
         Path deep = Files.createDirectories(copy.resolve("one").resolve("two").resolve("three"));
         Files.writeString(deep.resolve("a.txt"), "a");
         Files.writeString(deep.resolve("b.txt"), "b");
-        List<Path> plan = CopyFileService.flattenPlan(copy);
-        assertEquals(3, plan.size());
+        CopyFileService.FlattenPlan plan = CopyFileService.flattenPlan(copy, deep);
         Files.writeString(copy.resolve("extra.txt"), "extra");
-        assertThrows(Exception.class, () -> CopyFileService.flatten(copy, plan));
+        assertThrows(Exception.class, () -> CopyFileService.flatten(plan));
         Files.delete(copy.resolve("extra.txt"));
-        CopyFileService.flatten(copy, plan);
+        CopyFileService.flatten(plan);
         assertEquals("a", Files.readString(copy.resolve("a.txt")));
         assertEquals("b", Files.readString(copy.resolve("b.txt")));
         assertFalse(Files.exists(copy.resolve("one")));
+    }
+
+    /** Vérifie que le contenu du sous-dossier choisi remplace tout le reste à la racine. */
+    @Test void flattenKeepsSelectedSubfolderAndDeletesOtherContents() throws Exception {
+        Path copy = Files.createDirectory(temp.resolve("copy"));
+        Files.writeString(copy.resolve("old-root.txt"), "remove");
+        Files.writeString(Files.createDirectories(copy.resolve("other")).resolve("unselected.txt"), "remove");
+        Path selected = Files.createDirectories(copy.resolve("upload").resolve("answers"));
+        Files.writeString(selected.resolve("answer.docx"), "keep");
+        Files.writeString(Files.createDirectories(selected.resolve("attachments")).resolve("diagram.pdf"), "keep");
+
+        assertTrue(CopyFileService.flattenOptions(copy).contains(selected));
+        CopyFileService.flatten(CopyFileService.flattenPlan(copy, selected));
+
+        assertEquals("keep", Files.readString(copy.resolve("answer.docx")));
+        assertEquals("keep", Files.readString(copy.resolve("attachments").resolve("diagram.pdf")));
+        assertFalse(Files.exists(copy.resolve("old-root.txt")));
+        assertFalse(Files.exists(copy.resolve("other")));
+        assertFalse(Files.exists(copy.resolve("upload")));
+    }
+
+    /** Vérifie l'ignorance des noms de premier niveau et le traitement partiel des copies. */
+    @Test void flattenAllIgnoresFirstLevelNamesAndSkipsMissingSubfolders() throws Exception {
+        Path copies = Files.createDirectory(temp.resolve("copies"));
+        Path first = Files.createDirectory(copies.resolve("first"));
+        Path second = Files.createDirectory(copies.resolve("second"));
+        Path missing = Files.createDirectory(copies.resolve("missing"));
+        Path relative = Path.of("upload", "answers");
+        Files.writeString(first.resolve("old-root.txt"), "remove");
+        Files.writeString(Files.createDirectories(first.resolve("Student One").resolve(relative))
+                .resolve("answer.txt"), "first");
+        Files.writeString(Files.createDirectories(second.resolve("Student Two").resolve(relative))
+                .resolve("answer.txt"), "second");
+        Files.writeString(Files.createDirectories(missing.resolve("Student Three").resolve("other"))
+                .resolve("unselected.txt"), "leave");
+
+        assertTrue(CopyFileService.flattenOptionsIgnoringFirstLevel(List.of(first, second, missing))
+                .contains(relative));
+        List<Path> firstMatches = CopyFileService.matchingFlattenOptions(first, relative);
+        List<Path> secondMatches = CopyFileService.matchingFlattenOptions(second, relative);
+        assertEquals(1, firstMatches.size());
+        assertEquals(1, secondMatches.size());
+        assertTrue(CopyFileService.matchingFlattenOptions(missing, relative).isEmpty());
+        List<CopyFileService.FlattenPlan> plans = List.of(
+                CopyFileService.flattenPlan(first, firstMatches.get(0)),
+                CopyFileService.flattenPlan(second, secondMatches.get(0)));
+        CopyFileService.flattenAll(plans);
+
+        assertEquals("first", Files.readString(first.resolve("answer.txt")));
+        assertEquals("second", Files.readString(second.resolve("answer.txt")));
+        assertFalse(Files.exists(first.resolve("Student One")));
+        assertFalse(Files.exists(first.resolve("old-root.txt")));
+        assertFalse(Files.exists(second.resolve("Student Two")));
+        assertEquals("leave", Files.readString(missing.resolve("Student Three")
+                .resolve("other").resolve("unselected.txt")));
+    }
+
+    /** Vérifie qu'un aperçu périmé empêche toute modification du lot. */
+    @Test void flattenAllValidatesEveryPreviewBeforeChangingAnyCopy() throws Exception {
+        Path copies = Files.createDirectory(temp.resolve("copies"));
+        Path first = Files.createDirectory(copies.resolve("first"));
+        Path second = Files.createDirectory(copies.resolve("second"));
+        Path relative = Path.of("upload");
+        Files.writeString(Files.createDirectories(first.resolve(relative)).resolve("answer.txt"), "first");
+        Files.writeString(Files.createDirectories(second.resolve(relative)).resolve("answer.txt"), "second");
+        List<CopyFileService.FlattenPlan> plans = List.of(
+                CopyFileService.flattenPlan(first, first.resolve(relative)),
+                CopyFileService.flattenPlan(second, second.resolve(relative)));
+        Files.writeString(second.resolve("changed.txt"), "changed");
+
+        assertThrows(IOException.class, () -> CopyFileService.flattenAll(plans));
+        assertTrue(Files.exists(first.resolve(relative).resolve("answer.txt")));
+        assertTrue(Files.exists(second.resolve(relative).resolve("answer.txt")));
     }
 
     /** Vérifie le contenu DOCX, les points manuels et une perte de commentaire personnalisée. */
@@ -160,26 +386,91 @@ class WorkflowTest {
             long e = evaluation(db, copies, exports);
             long copy = db.insert("INSERT INTO copie(evaluation_id,dossier,original,nom,prenom) VALUES(?,?,?,?,?)", e, "one", "one", "Nom", "Prénom");
             long level = db.insert("INSERT INTO niveau(evaluation_id,nom,minimum,maximum) VALUES(?,?,?,?)", e, "Bien", 5, 10);
-            long c = db.insert("INSERT INTO critere(evaluation_id,region,nom,indicateur,ponderation) VALUES(?,?,?,?,?)", e, "Analyse", "Qualité", "Exactitude", 25);
+            long lowerLevel = db.insert("INSERT INTO niveau(evaluation_id,nom,minimum,maximum) VALUES(?,?,?,?)",
+                    e, "À améliorer", 0, 4);
+            long c = db.insert("INSERT INTO critere(evaluation_id,region,nom,indicateur,ponderation) VALUES(?,?,?,?,?)",
+                    e, "Analyse", "Qualité", "Exactitude\nClarté", 25);
             long b = db.insert("INSERT INTO bloc(critere_id,niveau_id,texte) VALUES(?,?,?)", c, level, "Travail satisfaisant");
-            long comment = db.insert("INSERT INTO commentaire(bloc_id,texte,perte) VALUES(?,?,?)", b, "Justification absente", 2);
+            long secondBlock = db.insert("INSERT INTO bloc(critere_id,niveau_id,texte) VALUES(?,?,?)", c, level, "Autre travail satisfaisant");
+            db.insert("INSERT INTO bloc(critere_id,niveau_id,texte) VALUES(?,?,?)",
+                    c, lowerLevel, "Travail à améliorer");
+            long comment = db.insert("INSERT INTO commentaire(critere_id,texte,perte) VALUES(?,?,?)",
+                    c, "Justification absente\nà préciser", 2);
             db.insert("INSERT INTO choix(copie_id,critere_id,bloc_id) VALUES(?,?,?)", copy, c, b);
+            db.insert("INSERT INTO choix(copie_id,critere_id,bloc_id) VALUES(?,?,?)", copy, c, secondBlock);
             db.insert("INSERT INTO commentaire_choisi(copie_id,commentaire_id,perte_override) VALUES(?,?,?)", copy, comment, 3);
             db.insert("INSERT INTO note(copie_id,cible,points) VALUES(?,?,?)", copy, "R:Analyse", 18);
             db.insert("INSERT INTO note(copie_id,cible,points) VALUES(?,?,?)", copy, "C:" + c, 7);
+            long deduction = db.insert("INSERT INTO deduction(evaluation_id,texte,perte) VALUES(?,?,?)",
+                    e, "Retard", 2);
+            db.insert("INSERT INTO deduction_choisie(copie_id,deduction_id,perte_override) VALUES(?,?,?)",
+                    copy, deduction, 3);
+            long secondDeduction = db.insert(
+                    "INSERT INTO deduction(evaluation_id,texte,perte) VALUES(?,?,?)", e, "Orthographe", 1);
+            db.insert("INSERT INTO deduction_choisie(copie_id,deduction_id) VALUES(?,?)",
+                    copy, secondDeduction);
             Map<String,Object> evaluation = db.query("SELECT * FROM evaluation WHERE id=?", e).get(0);
             Map<String,Object> student = db.query("SELECT * FROM copie WHERE id=?", copy).get(0);
             Path file = new DocxExporter(db).export(evaluation, student);
             assertEquals("Nom, Prénom.docx", file.getFileName().toString());
             try (XWPFDocument document = new XWPFDocument(Files.newInputStream(file))) {
-                String content = String.join("\n", document.getParagraphs().stream().map(p -> p.getText()).toList());
-                assertTrue(content.contains("Analyse — Points : 18"));
-                assertTrue(content.contains("Qualité") && content.contains("Exactitude") && content.contains("25"));
-                assertTrue(content.contains("Pondération : 25.0 | Points : 7.0"));
-                assertTrue(content.contains("Bien [5") && content.contains("[X] Travail satisfaisant"));
-                assertTrue(content.contains("Justification absente") && content.contains("Perte : 3.0 (personnalisée)"));
+                assertEquals("landscape", document.getDocument().getBody().getSectPr()
+                        .getPgSz().getOrient().toString());
+                assertEquals("15840", document.getDocument().getBody().getSectPr().getPgSz().getW().toString());
+                assertEquals("12240", document.getDocument().getBody().getSectPr().getPgSz().getH().toString());
+                assertEquals(1, document.getTables().size());
+                var table = document.getTables().get(0);
+                assertEquals(6, table.getRow(0).getTableCells().size());
+                assertEquals(10, document.getParagraphs().get(0).getRuns().get(0).getFontSize());
+                assertEquals(10, table.getRow(0).getCell(0).getParagraphs().get(0).getRuns().get(0).getFontSize());
+                assertEquals("Critère", table.getRow(0).getCell(0).getText());
+                assertTrue(table.getRow(0).getCell(3).getText().contains("À améliorer"));
+                assertTrue(table.getRow(0).getCell(4).getText().contains("Bien"));
+                var row = table.getRow(1);
+                assertTrue(row.getCell(0).getText().contains("Points de la région : 18"));
+                assertTrue(row.getCell(0).getText().contains("Analyse — Qualité"));
+                assertEquals(List.of("Exactitude", "Clarté"), row.getCell(1).getParagraphs().stream()
+                        .map(paragraph -> paragraph.getText()).toList());
+                assertEquals("7 / 25", row.getCell(2).getText());
+                assertEquals("Travail à améliorer", row.getCell(3).getText());
+                assertTrue(row.getCell(4).getText().contains("Travail satisfaisant"));
+                assertTrue(row.getCell(4).getText().contains("Autre travail satisfaisant"));
+                assertFalse(row.getCell(4).getText().contains("[X]"));
+                assertEquals("FFF2CC", row.getCell(4).getColor());
+                assertTrue(row.getCell(5).getText().contains("(-3) Justification absente"));
+                assertTrue(row.getCell(5).getText().contains("à préciser"));
+                assertFalse(row.getCell(5).getText().contains("Perte :"));
+                assertTrue(document.getParagraphs().stream().map(p -> p.getText())
+                        .anyMatch(line -> line.equals("Cours : Java")));
+                assertFalse(document.getParagraphs().stream().map(p -> p.getText())
+                        .anyMatch(line -> line.startsWith("Étudiant :")));
+                assertTrue(document.getParagraphs().stream().map(p -> p.getText())
+                        .anyMatch(line -> line.equals("Déductions : (-3) Retard; (-1) Orthographe")));
+                assertTrue(document.getParagraphs().stream().map(p -> p.getText())
+                        .anyMatch(line -> line.equals("Note totale : 3 points")));
             }
-            assertThrows(IllegalArgumentException.class, () -> new DocxExporter(db).export(evaluation, student));
+            db.execute("UPDATE note SET points=? WHERE copie_id=? AND cible=?",
+                    9, copy, "C:" + c);
+            assertEquals(file, new DocxExporter(db).export(evaluation, student));
+            try (XWPFDocument document = new XWPFDocument(Files.newInputStream(file))) {
+                assertEquals("9 / 25", document.getTables().get(0).getRow(1).getCell(2).getText());
+                assertTrue(document.getParagraphs().stream().map(p -> p.getText())
+                        .anyMatch(line -> line.equals("Note totale : 5 points")));
+            }
+            long unassociatedCopyId = db.insert(
+                    "INSERT INTO copie(evaluation_id,dossier,original,nom,prenom) VALUES(?,?,?,?,?)",
+                    e, "copie sans association", "copie sans association", "", "");
+            Map<String,Object> unassociatedCopy = db.query(
+                    "SELECT * FROM copie WHERE id=?", unassociatedCopyId).get(0);
+            assertEquals("copie sans association.docx", DocxExporter.filename(unassociatedCopy));
+            Path unassociatedFile = new DocxExporter(db).export(evaluation, unassociatedCopy);
+            assertEquals("copie sans association.docx", unassociatedFile.getFileName().toString());
+            try (XWPFDocument document = new XWPFDocument(Files.newInputStream(unassociatedFile))) {
+                assertTrue(document.getParagraphs().stream().map(p -> p.getText())
+                        .anyMatch(line -> line.equals("Cours : Java")));
+                assertFalse(document.getParagraphs().stream().map(p -> p.getText())
+                        .anyMatch(line -> line.startsWith("Étudiant :")));
+            }
             assertThrows(IllegalArgumentException.class, () -> DocxExporter.filename("../X", "Y"));
         }
     }

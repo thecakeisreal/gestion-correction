@@ -7,6 +7,7 @@ import javafx.application.Application;
 import javafx.fxml.FXMLLoader;
 import javafx.scene.Parent;
 import javafx.scene.Scene;
+import javafx.scene.image.Image;
 import javafx.stage.Stage;
 
 import java.nio.file.Path;
@@ -41,6 +42,8 @@ public class Main extends Application {
         controller.configure(database, stage);
 
         stage.setTitle("Gestion de correction");
+        stage.getIcons().add(new Image(Main.class.getResource(
+                "/ca/gestioncorrection/ui/gestion-correction-icon.png").toExternalForm()));
         stage.setScene(new Scene(root, 1400, 800));
         stage.setMinWidth(1000);
         stage.setMinHeight(650);

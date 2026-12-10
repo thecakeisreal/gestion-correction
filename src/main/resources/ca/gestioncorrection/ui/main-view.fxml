@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <?import javafx.geometry.Insets?>
 <?import javafx.scene.control.*?>
+<?import javafx.scene.image.Image?>
+<?import javafx.scene.image.ImageView?>
 <?import javafx.scene.layout.*?>
 
 <!-- Fenêtre principale et vues incluses ; les sélections hiérarchiques pilotent les onglets.
@@ -9,14 +11,22 @@
     <padding><Insets top="16" right="16" bottom="12" left="16"/></padding>
     <top>
         <VBox spacing="9" styleClass="app-header">
-            <Label text="Organisation : session → cours → évaluation" styleClass="app-title"/>
+            <HBox alignment="CENTER_LEFT" spacing="10">
+                <ImageView fitWidth="40" fitHeight="40" preserveRatio="true">
+                    <image><Image url="@gestion-correction-icon.png"/></image>
+                </ImageView>
+                <Label text="Organisation : session → cours → évaluation" styleClass="app-title"/>
+            </HBox>
             <FlowPane hgap="6" vgap="6">
                 <ComboBox fx:id="sessions" promptText="Session" prefWidth="160"/>
                 <Button fx:id="addSessionButton" text="Ajouter une session" onAction="#addSession"/>
+                <Button fx:id="editSessionButton" text="Modifier la session" onAction="#editSession"/>
                 <ComboBox fx:id="courses" promptText="Cours" prefWidth="160"/>
                 <Button fx:id="addCourseButton" text="Ajouter un cours" onAction="#addCourse"/>
+                <Button fx:id="editCourseButton" text="Modifier le cours" onAction="#editCourse"/>
                 <ComboBox fx:id="evaluations" promptText="Évaluation" prefWidth="180"/>
                 <Button fx:id="addEvaluationButton" text="Ajouter une évaluation" onAction="#addEvaluation"/>
+                <Button fx:id="editEvaluationButton" text="Modifier l'évaluation" onAction="#editEvaluation"/>
                 <Button fx:id="editPathsButton" text="Dossiers" onAction="#editPaths"/>
             </FlowPane>
         </VBox>

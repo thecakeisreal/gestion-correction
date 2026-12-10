@@ -87,14 +87,14 @@ public class GridController extends ViewSupport {
         double total = ((Number) db.query(
                 "SELECT COALESCE(SUM(ponderation),0) total FROM critere WHERE evaluation_id=?", evaluation)
                 .get(0).get("total")).doubleValue();
-        totalPoints.setText("Total des points : " + total);
+        totalPoints.setText("Total des points : " + formatNumber(total));
         setRows(criteria, rows("SELECT * FROM critere WHERE evaluation_id=? ORDER BY region,id",
                 row -> (text(row, "region").isBlank() ? "" : text(row, "region") + " — ")
                         + text(row, "nom") + "\nIndicateurs : " + text(row, "indicateur")
-                        + "\nPondération : " + text(row, "ponderation"), evaluation));
+                        + "\nPondération : " + formatNumber(row.get("ponderation")), evaluation));
         setRows(levels, rows("SELECT * FROM niveau WHERE evaluation_id=? ORDER BY minimum,id",
-                row -> text(row, "nom") + " [" + text(row, "minimum") + " – "
-                        + text(row, "maximum") + "]", evaluation));
+                row -> text(row, "nom") + " [" + formatNumber(row.get("minimum")) + " – "
+                        + formatNumber(row.get("maximum")) + "]", evaluation));
     }
 
     /** Charge tous les blocs du critère sélectionné et indique leur niveau. */
@@ -264,7 +264,7 @@ public class GridController extends ViewSupport {
         long criterion = id(criteria.getSelectionModel().getSelectedItem(), "Sélectionnez un critère.");
         if (db.query("SELECT id FROM bloc WHERE critere_id=?", criterion).isEmpty()) return;
         if (!confirm("Réinitialiser les blocs",
-                "Tous les blocs de ce critère, leurs commentaires et les sélections associées seront supprimés. Continuer ?")) {
+                "Tous les blocs de ce critère et leurs sélections seront supprimés. Les commentaires du critère seront conservés. Continuer ?")) {
             return;
         }
 
@@ -286,6 +286,9 @@ public class GridController extends ViewSupport {
 
         transaction(() -> {
             db.execute("DELETE FROM choix WHERE critere_id=?", criterion);
+            db.execute("DELETE FROM commentaire_choisi WHERE commentaire_id IN "
+                    + "(SELECT id FROM commentaire WHERE critere_id=?)", criterion);
+            db.execute("DELETE FROM commentaire WHERE critere_id=?", criterion);
             deleteBlocksAndDependents("SELECT id FROM bloc WHERE critere_id=?", criterion);
             db.execute("DELETE FROM note WHERE cible=? AND copie_id IN "
                     + "(SELECT id FROM copie WHERE evaluation_id=?)", "C:" + criterion, evaluation);
@@ -305,7 +308,7 @@ public class GridController extends ViewSupport {
         long level = id(selected, "Sélectionnez un niveau.");
         long evaluation = main.evaluationId();
         if (!confirm("Supprimer le niveau",
-                "Le niveau et ses blocs, commentaires et sélections associées seront supprimés. Continuer ?")) {
+                "Le niveau, ses blocs et les sélections associées seront supprimés. Les commentaires de leurs critères seront conservés. Continuer ?")) {
             return;
         }
 
@@ -326,12 +329,9 @@ public class GridController extends ViewSupport {
         gridLocked.set(locked);
     }
 
-    /** Supprime les blocs identifiés ainsi que leurs commentaires, choix et commentaires sélectionnés. */
+    /** Supprime les blocs identifiés et les choix associés, sans modifier les commentaires du critère. */
     private void deleteBlocksAndDependents(String blockIdsQuery, Object... args) throws Exception {
         String blockIds = "(" + blockIdsQuery + ")";
-        db.execute("DELETE FROM commentaire_choisi WHERE commentaire_id IN "
-                + "(SELECT id FROM commentaire WHERE bloc_id IN " + blockIds + ")", args);
-        db.execute("DELETE FROM commentaire WHERE bloc_id IN " + blockIds, args);
         db.execute("DELETE FROM choix WHERE bloc_id IN " + blockIds, args);
         db.execute("DELETE FROM bloc WHERE id IN " + blockIds, args);
     }

@@ -23,6 +23,9 @@ public class MainController extends ViewSupport {
     @FXML private Label status;
     @FXML private Button addCourseButton;
     @FXML private Button addEvaluationButton;
+    @FXML private Button editSessionButton;
+    @FXML private Button editCourseButton;
+    @FXML private Button editEvaluationButton;
     @FXML private Button editPathsButton;
     @FXML private GridController gridViewController;
     @FXML private CopiesController copiesViewController;
@@ -43,8 +46,11 @@ public class MainController extends ViewSupport {
         super.configure(this, database, window);
         courses.disableProperty().bind(sessions.valueProperty().isNull());
         addCourseButton.disableProperty().bind(sessions.valueProperty().isNull());
+        editSessionButton.disableProperty().bind(sessions.valueProperty().isNull());
         evaluations.disableProperty().bind(courses.valueProperty().isNull());
         addEvaluationButton.disableProperty().bind(courses.valueProperty().isNull());
+        editCourseButton.disableProperty().bind(courses.valueProperty().isNull());
+        editEvaluationButton.disableProperty().bind(evaluations.valueProperty().isNull());
         editPathsButton.disableProperty().bind(evaluations.valueProperty().isNull());
         gridViewController.configure(this, database, window);
         copiesViewController.configure(this, database, window);
@@ -57,9 +63,17 @@ public class MainController extends ViewSupport {
             if (!loading) safe(this::loadEvaluations);
         });
         evaluations.valueProperty().addListener((observable, oldValue, newValue) -> {
-            if (!loading) safe(this::refreshAll);
+            if (!loading) safe(() -> {
+                if (newValue != null) {
+                    db.execute("INSERT INTO application_state(id,last_evaluation_id) VALUES(1,?) "
+                                    + "ON CONFLICT(id) DO UPDATE SET last_evaluation_id=excluded.last_evaluation_id",
+                            newValue.id());
+                }
+                refreshAll();
+            });
         });
         loadSessions();
+        restoreLastEvaluation();
     }
 
     /** Indique si un rafraîchissement doit ignorer les événements de sélection intermédiaires. */
@@ -183,6 +197,33 @@ public class MainController extends ViewSupport {
         refreshAll();
     }
 
+    /** Restaure l'évaluation mémorisée avec sa session et son cours au démarrage. */
+    private void restoreLastEvaluation() throws Exception {
+        List<Map<String, Object>> saved = db.query(
+                "SELECT s.id session_id,c.id course_id,e.id evaluation_id FROM application_state a "
+                        + "JOIN evaluation e ON e.id=a.last_evaluation_id "
+                        + "JOIN cours c ON c.id=e.cours_id JOIN session s ON s.id=c.session_id WHERE a.id=1");
+        if (saved.isEmpty()) return;
+
+        Map<String, Object> selection = saved.get(0);
+        long sessionId = number(selection, "session_id");
+        long courseId = number(selection, "course_id");
+        long evaluationId = number(selection, "evaluation_id");
+        loading = true;
+        try {
+            selectById(sessions, sessionId);
+            courses.getItems().setAll(rows("SELECT * FROM cours WHERE session_id=? ORDER BY nom,id",
+                    row -> text(row, "nom"), sessionId));
+            selectById(courses, courseId);
+            evaluations.getItems().setAll(rows("SELECT * FROM evaluation WHERE cours_id=? ORDER BY nom,id",
+                    row -> text(row, "nom"), courseId));
+            selectById(evaluations, evaluationId);
+        } finally {
+            loading = false;
+        }
+        refreshAll();
+    }
+
     /** Rétablit une sélection précédente si elle existe encore dans la liste. */
     private void restoreSelection(ComboBox<Row> combo, Row selected) {
         if (selected != null) selectById(combo, selected.id());
@@ -195,10 +236,16 @@ public class MainController extends ViewSupport {
 
     /** Déclenche la création d'une session avec affichage des erreurs. */
     @FXML private void addSession() { safe(this::createSession); }
+    /** Déclenche la modification du nom de la session sélectionnée. */
+    @FXML private void editSession() { safe(this::renameSession); }
     /** Déclenche la création d'un cours avec affichage des erreurs. */
     @FXML private void addCourse() { safe(this::createCourse); }
+    /** Déclenche la modification du nom du cours sélectionné. */
+    @FXML private void editCourse() { safe(this::renameCourse); }
     /** Déclenche la création d'une évaluation avec affichage des erreurs. */
     @FXML private void addEvaluation() { safe(this::createEvaluation); }
+    /** Déclenche la modification du nom de l'évaluation sélectionnée. */
+    @FXML private void editEvaluation() { safe(this::renameEvaluation); }
     /** Ouvre la configuration des dossiers avec affichage des erreurs. */
     @FXML private void editPaths() { safe(this::configurePaths); }
 
@@ -210,6 +257,19 @@ public class MainController extends ViewSupport {
         long id = db.insert("INSERT INTO session(nom) VALUES(?)", required(fields.get().get(0), "Le nom"));
         loadSessions();
         selectById(sessions, id);
+    }
+
+    /** Modifie le nom de la session tout en conservant la sélection courante. */
+    private void renameSession() throws Exception {
+        Row session = sessions.getValue();
+        id(session, "Sélectionnez une session.");
+        Optional<List<String>> fields = form("Modifier la session", new String[]{"Nom"},
+                values -> notBlank(values.get(0)), "Le nom est obligatoire.", text(session.data(), "nom"));
+        if (fields.isEmpty()) return;
+        db.execute("UPDATE session SET nom=? WHERE id=?",
+                required(fields.get().get(0), "Le nom"), session.id());
+        loadSessions();
+        selectById(sessions, session.id());
     }
 
     /** Crée et sélectionne un cours dans la session courante. */
@@ -224,6 +284,19 @@ public class MainController extends ViewSupport {
         selectById(courses, id);
     }
 
+    /** Modifie le nom du cours tout en conservant la sélection courante. */
+    private void renameCourse() throws Exception {
+        Row course = courses.getValue();
+        id(course, "Sélectionnez un cours.");
+        Optional<List<String>> fields = form("Modifier le cours", new String[]{"Nom"},
+                values -> notBlank(values.get(0)), "Le nom est obligatoire.", text(course.data(), "nom"));
+        if (fields.isEmpty()) return;
+        db.execute("UPDATE cours SET nom=? WHERE id=? AND session_id=?",
+                required(fields.get().get(0), "Le nom"), course.id(), id(sessions.getValue(), "Sélectionnez une session."));
+        loadCourses();
+        selectById(courses, course.id());
+    }
+
     /** Crée et sélectionne une évaluation dans le cours courant. */
     private void createEvaluation() throws Exception {
         long course = id(courses.getValue(), "Sélectionnez un cours.");
@@ -234,6 +307,19 @@ public class MainController extends ViewSupport {
                 course, required(fields.get().get(0), "Le nom"));
         loadEvaluations();
         selectById(evaluations, id);
+    }
+
+    /** Modifie le nom de l'évaluation tout en conservant la sélection courante. */
+    private void renameEvaluation() throws Exception {
+        Row evaluation = currentEvaluation();
+        id(evaluation, "Sélectionnez une évaluation.");
+        Optional<List<String>> fields = form("Modifier l'évaluation", new String[]{"Nom"},
+                values -> notBlank(values.get(0)), "Le nom est obligatoire.", text(evaluation.data(), "nom"));
+        if (fields.isEmpty()) return;
+        db.execute("UPDATE evaluation SET nom=? WHERE id=? AND cours_id=?",
+                required(fields.get().get(0), "Le nom"), evaluation.id(), id(courses.getValue(), "Sélectionnez un cours."));
+        loadEvaluations();
+        selectById(evaluations, evaluation.id());
     }
 
     /** Enregistre les dossiers valides en préservant la racine des copies déjà importées. */

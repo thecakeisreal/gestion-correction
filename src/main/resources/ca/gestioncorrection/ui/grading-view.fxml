@@ -3,44 +3,63 @@
 <?import javafx.scene.control.*?>
 <?import javafx.scene.layout.*?>
 
-<!-- Correction d'une copie : sélection des blocs et commentaires, notes manuelles et export.
+<!-- Correction d'une copie : sélection des blocs et commentaires, points par critère et export.
      @author AI -->
 <VBox spacing="8" xmlns:fx="http://javafx.com/fxml/1" fx:controller="ca.gestioncorrection.ui.GradingController">
     <padding><Insets top="12" bottom="12"/></padding>
     <HBox spacing="8">
         <Label text="Copie à corriger :" styleClass="section-title"/>
         <ComboBox fx:id="gradingCopy" promptText="Sélectionnez une copie" prefWidth="450"/>
+        <Button fx:id="previousCopyButton" text="Précédente" onAction="#previousCopy"/>
+        <Button fx:id="nextCopyButton" text="Suivante" onAction="#nextCopy"/>
+        <Label fx:id="copyTotal" text="Note totale : —" styleClass="section-title"
+               wrapText="true" HBox.hgrow="ALWAYS"/>
     </HBox>
     <HBox spacing="10" VBox.vgrow="ALWAYS">
         <VBox spacing="6" minWidth="200" HBox.hgrow="ALWAYS" styleClass="content-card">
-            <Label text="Critères de la copie sélectionnée" styleClass="section-title" wrapText="true"/>
+            <Label text="Critères de la copie sélectionnée — jaune : points non saisis"
+                   styleClass="section-title" wrapText="true"/>
             <ListView fx:id="gradingCriteria" VBox.vgrow="ALWAYS"><placeholder><Label text="Aucun élément"/></placeholder></ListView>
+            <VBox spacing="3">
+                <HBox spacing="6">
+                    <Label text="Points du critère :"/>
+                    <TextField fx:id="criterionPoints" promptText="0" prefWidth="80"/>
+                </HBox>
+                <Label fx:id="criterionPointsHint" styleClass="validation-hint" wrapText="true"
+                       text="Entrez un nombre positif ou nul." visible="false" managed="false"/>
+                <Label text="Points rapides selon la pondération"/>
+                <FlowPane fx:id="quickPoints" hgap="4" vgap="4"/>
+            </VBox>
         </VBox>
         <VBox spacing="6" minWidth="200" HBox.hgrow="ALWAYS" styleClass="content-card">
-            <Label text="Blocs — [X] : sélectionné" styleClass="section-title" wrapText="true"/>
+            <Label text="Blocs — cliquez pour retenir ou retirer; les blocs retenus sont colorés"
+                   styleClass="section-title" wrapText="true"/>
             <ListView fx:id="gradingBlocks" VBox.vgrow="ALWAYS"><placeholder><Label text="Aucun élément"/></placeholder></ListView>
-            <FlowPane hgap="6" vgap="6"><Button fx:id="selectBlockButton" text="Sélectionner le bloc" onAction="#selectBlock"/></FlowPane>
         </VBox>
         <VBox spacing="6" minWidth="200" HBox.hgrow="ALWAYS" styleClass="content-card">
-            <Label text="Commentaires du bloc — [X] : sélectionné" styleClass="section-title" wrapText="true"/>
+            <Label text="Commentaires du critère — [X] : sélectionné" styleClass="section-title" wrapText="true"/>
             <ListView fx:id="comments" VBox.vgrow="ALWAYS"><placeholder><Label text="Aucun élément"/></placeholder></ListView>
             <FlowPane hgap="6" vgap="6">
                 <Button fx:id="addCommentButton" text="Créer" onAction="#addComment"/>
                 <Button fx:id="editCommentButton" text="Modifier le modèle" onAction="#editComment"/>
+                <Button fx:id="deleteCommentButton" text="Supprimer le modèle" onAction="#deleteComment"/>
                 <Button fx:id="toggleCommentButton" text="Activer / retirer" onAction="#toggleComment"/>
                 <Button fx:id="overrideCommentButton" text="Personnaliser la perte" onAction="#overrideComment"/>
             </FlowPane>
         </VBox>
-        <VBox spacing="6" minWidth="200" HBox.hgrow="ALWAYS" styleClass="content-card">
-            <Label text="Points manuels" styleClass="section-title" wrapText="true"/>
-            <ListView fx:id="scores" VBox.vgrow="ALWAYS"><placeholder><Label text="Aucun élément"/></placeholder></ListView>
-            <FlowPane hgap="6" vgap="6">
-                <Button fx:id="setScoreButton" text="Saisir les points" onAction="#setScore"/>
-                <Button fx:id="exportCopyButton" text="Exporter cette copie" onAction="#exportCopy"/>
-                <Button fx:id="exportAllButton" text="Exporter toutes les copies" onAction="#exportAll"/>
-            </FlowPane>
-            <Label fx:id="exportHint" styleClass="validation-hint" wrapText="true"
-                   text="Pour exporter, configurez le dossier et renseignez des noms et prénoms valides et distincts."/>
-        </VBox>
     </HBox>
+    <VBox fx:id="deductionsPane" spacing="6" styleClass="content-card" visible="false" managed="false">
+        <Label text="Déductions — catégorie distincte" styleClass="section-title" wrapText="true"/>
+        <ListView fx:id="deductions" prefHeight="280"><placeholder><Label text="Aucun élément"/></placeholder></ListView>
+        <FlowPane hgap="6" vgap="6">
+            <Button fx:id="addDeductionButton" text="Créer" onAction="#addDeduction"/>
+            <Button fx:id="editDeductionButton" text="Modifier le modèle" onAction="#editDeduction"/>
+            <Button fx:id="deleteDeductionButton" text="Supprimer le modèle" onAction="#deleteDeduction"/>
+            <Button fx:id="toggleDeductionButton" text="Activer / retirer" onAction="#toggleDeduction"/>
+            <Button fx:id="overrideDeductionButton" text="Personnaliser la perte" onAction="#overrideDeduction"/>
+        </FlowPane>
+    </VBox>
+    <FlowPane hgap="6" vgap="6">
+        <Button fx:id="manageDeductionsButton" text="Gérer les déductions" onAction="#manageDeductions"/>
+    </FlowPane>
 </VBox>

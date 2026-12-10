@@ -92,6 +92,26 @@
     -fx-background-color: #f0f5fa;
 }
 
+.list-cell:filled:chosen {
+    -fx-background-color: #e1f3e5;
+    -fx-text-fill: #20532d;
+}
+
+.list-cell:filled:selected:chosen {
+    -fx-background-color: #b9dfc1;
+    -fx-text-fill: #163f20;
+}
+
+.list-cell:filled:points-missing {
+    -fx-background-color: #fff1cc;
+    -fx-text-fill: #704b00;
+}
+
+.list-cell:filled:selected:points-missing {
+    -fx-background-color: #f2d783;
+    -fx-text-fill: #4b3500;
+}
+
 /** Onglets de navigation entre grille, copies et correction. */
 .tab-pane > .tab-header-area > .tab-header-background {
     -fx-background-color: transparent;

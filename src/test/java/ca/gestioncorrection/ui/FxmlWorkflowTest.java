@@ -2,6 +2,8 @@ package ca.gestioncorrection.ui;
 
 import ca.gestioncorrection.persistence.Database;
 import javafx.application.Platform;
+import javafx.collections.ListChangeListener;
+import javafx.css.PseudoClass;
 import javafx.fxml.FXMLLoader;
 import javafx.scene.Parent;
 import javafx.scene.Scene;
@@ -9,10 +11,14 @@ import javafx.scene.control.Button;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.DialogPane;
 import javafx.scene.control.ButtonType;
+import javafx.scene.control.ListCell;
 import javafx.scene.control.ListView;
 import javafx.scene.control.TabPane;
 import javafx.scene.control.TextField;
 import javafx.scene.control.TextInputControl;
+import javafx.scene.input.MouseButton;
+import javafx.scene.input.MouseEvent;
+import javafx.scene.input.PickResult;
 import javafx.scene.layout.GridPane;
 import javafx.scene.layout.VBox;
 import javafx.stage.Stage;
@@ -47,6 +53,7 @@ class FxmlWorkflowTest {
         Platform.startup(started::countDown);
         assertTrue(started.await(15, TimeUnit.SECONDS));
         FutureTask<Void> workflow = new FutureTask<>(() -> {
+            autoDismissSimplePopups();
             try (Database database = new Database(temp.resolve("test.db"), "0123456789abcdef".repeat(4))) {
                 long session = database.insert("INSERT INTO session(nom) VALUES(?)", "Session");
                 long course = database.insert("INSERT INTO cours(session_id,nom) VALUES(?,?)", session, "Cours");
@@ -58,15 +65,15 @@ class FxmlWorkflowTest {
                         evaluation, "b", "b", "Beta", "B");
                 database.execute("UPDATE copie SET anonyme=1 WHERE id=?", secondCopy);
                 database.insert("INSERT INTO niveau(evaluation_id,nom,minimum,maximum) VALUES(?,?,?,?)",
-                        evaluation, "Faible", -10, 0);
+                        evaluation, "Faible", -10, -1);
                 long level = database.insert("INSERT INTO niveau(evaluation_id,nom,minimum,maximum) VALUES(?,?,?,?)",
-                        evaluation, "Bien", 1, 10);
+                        evaluation, "Bien", 0, 59);
                 long criterion = database.insert("INSERT INTO critere(evaluation_id,region,nom,indicateur,ponderation) VALUES(?,?,?,?,?)",
-                        evaluation, "Région", "Critère", "Indicateur", 5);
+                        evaluation, "Région", "Critère", "Indicateur", 10);
                 long block = database.insert("INSERT INTO bloc(critere_id,niveau_id,texte) VALUES(?,?,?)",
                         criterion, level, "Description");
-                long comment = database.insert("INSERT INTO commentaire(bloc_id,texte,perte) VALUES(?,?,?)",
-                        block, "Commentaire", 2);
+                long comment = database.insert("INSERT INTO commentaire(critere_id,texte,perte) VALUES(?,?,?)",
+                        criterion, "Commentaire\nsur deux lignes", 2);
 
                 FXMLLoader loader = new FXMLLoader(getClass().getResource("main-view.fxml"));
                 Parent root = loader.load();
@@ -80,6 +87,9 @@ class FxmlWorkflowTest {
                     Parent grid = (Parent) tabs.getTabs().get(0).getContent();
                     Parent copies = (Parent) tabs.getTabs().get(1).getContent();
                     Parent grading = (Parent) tabs.getTabs().get(2).getContent();
+                    ListView<?> copyList = (ListView<?>) copies.lookup("#copies");
+                    assertTrue(copyList.getItems().stream().map(Object::toString)
+                            .noneMatch(label -> label.contains("association à compléter")));
                     assertTrue(root.lookup("#courses").isDisabled());
                     assertTrue(root.lookup("#addCourseButton").isDisabled());
                     assertTrue(root.lookup("#evaluations").isDisabled());
@@ -91,20 +101,38 @@ class FxmlWorkflowTest {
                     assertTrue(copies.lookup("#scanButton").isDisabled());
                     assertTrue(grading.lookup("#gradingCopy").isDisabled());
                     assertFalse(root.lookup("#addSessionButton").isDisabled());
+                    assertTrue(root.lookup("#editSessionButton").isDisabled());
+                    assertTrue(root.lookup("#editCourseButton").isDisabled());
+                    assertTrue(root.lookup("#editEvaluationButton").isDisabled());
 
                     ((ComboBox<?>) root.lookup("#sessions")).getSelectionModel().select(0);
                     assertFalse(root.lookup("#addCourseButton").isDisabled());
+                    assertFalse(root.lookup("#editSessionButton").isDisabled());
                     assertTrue(root.lookup("#addEvaluationButton").isDisabled());
+                    interactWithDialog(stage, (Button) root.lookup("#editSessionButton"), dialog ->
+                            formInputs(dialog).get(0).setText("Session modifiée"));
+                    assertEquals("Session modifiée", database.query(
+                            "SELECT nom FROM session WHERE id=?", session).get(0).get("nom"));
                     ((ComboBox<?>) root.lookup("#courses")).getSelectionModel().select(0);
                     assertFalse(root.lookup("#addEvaluationButton").isDisabled());
+                    assertFalse(root.lookup("#editCourseButton").isDisabled());
+                    interactWithDialog(stage, (Button) root.lookup("#editCourseButton"), dialog ->
+                            formInputs(dialog).get(0).setText("Cours modifié"));
+                    assertEquals("Cours modifié", database.query(
+                            "SELECT nom FROM cours WHERE id=?", course).get(0).get("nom"));
                     ((ComboBox<?>) root.lookup("#evaluations")).getSelectionModel().select(0);
+                    assertFalse(root.lookup("#editEvaluationButton").isDisabled());
+                    interactWithDialog(stage, (Button) root.lookup("#editEvaluationButton"), dialog ->
+                            formInputs(dialog).get(0).setText("Examen modifié"));
+                    assertEquals("Examen modifié", database.query(
+                            "SELECT nom FROM evaluation WHERE id=?", evaluation).get(0).get("nom"));
                     assertFalse(grid.lookup("#addCriterionButton").isDisabled());
                     assertTrue(grid.lookup("#modifyCriterionButton").isDisabled());
                     assertTrue(grid.lookup("#addBlockButton").isDisabled());
                     assertTrue(grid.lookup("#resetBlocksButton").isDisabled());
                     assertTrue(grid.lookup("#deleteCriterionButton").isDisabled());
                     assertTrue(grid.lookup("#deleteLevelButton").isDisabled());
-                    assertEquals("Total des points : 5.0", ((javafx.scene.control.Label) grid.lookup("#totalPoints")).getText());
+                    assertEquals("Total des points : 10", ((javafx.scene.control.Label) grid.lookup("#totalPoints")).getText());
                     Button gridLockButton = (Button) grid.lookup("#gridLockButton");
                     assertEquals("Verrouiller la grille", gridLockButton.getText());
                     gridLockButton.fire();
@@ -121,8 +149,8 @@ class FxmlWorkflowTest {
                     assertFalse(grid.lookup("#addCriterionButton").isDisabled());
                     assertFalse(copies.lookup("#scanButton").isDisabled());
                     assertTrue(copies.lookup("#editStudentButton").isDisabled());
-                    assertTrue(grading.lookup("#exportCopyButton").isDisabled());
-                    assertTrue(grading.lookup("#exportAllButton").isDisabled());
+                    assertTrue(copies.lookup("#exportCopyButton").isDisabled());
+                    assertTrue(copies.lookup("#exportAllButton").isDisabled());
                     ((ListView<?>) grid.lookup("#criteria")).getSelectionModel().select(0);
                     assertFalse(grid.lookup("#modifyCriterionButton").isDisabled());
                     assertFalse(grid.lookup("#deleteCriterionButton").isDisabled());
@@ -154,31 +182,177 @@ class FxmlWorkflowTest {
                     ComboBox<?> copySelector = (ComboBox<?>) grading.lookup("#gradingCopy");
                     assertEquals(2, copySelector.getItems().size());
                     assertEquals(0, copySelector.getSelectionModel().getSelectedIndex());
+                    javafx.scene.control.Label copyTotal =
+                            (javafx.scene.control.Label) grading.lookup("#copyTotal");
+                    assertEquals("Note totale : 0 points (0 %)", copyTotal.getText());
+                    Button previousCopy = (Button) grading.lookup("#previousCopyButton");
+                    Button nextCopy = (Button) grading.lookup("#nextCopyButton");
+                    assertTrue(previousCopy.isDisabled());
+                    assertFalse(nextCopy.isDisabled());
+                    nextCopy.fire();
+                    assertEquals(1, copySelector.getSelectionModel().getSelectedIndex());
+                    assertFalse(previousCopy.isDisabled());
+                    assertTrue(nextCopy.isDisabled());
+                    previousCopy.fire();
+                    assertEquals(0, copySelector.getSelectionModel().getSelectedIndex());
+                    Button manageDeductions = (Button) grading.lookup("#manageDeductionsButton");
+                    AtomicReference<ListView<?>> deductionsRef = new AtomicReference<>();
+                    interactWithDialog(stage, manageDeductions, dialog -> {
+                        ListView<?> deductions = (ListView<?>) dialog.lookup("#deductions");
+                        deductionsRef.set(deductions);
+                        interactWithDialog(stage, (Button) dialog.lookup("#addDeductionButton"), form -> {
+                            List<TextInputControl> inputs = formInputs(form);
+                            assertEquals(2, inputs.size());
+                            inputs.get(0).setText("Retard");
+                            inputs.get(1).setText("2");
+                        });
+                        clickRow(deductions, 0);
+                        assertTrue(deductions.getItems().get(0).toString().contains("(-2) Retard"));
+                        dialog.applyCss();
+                        dialog.layout();
+                        assertTrue(hasChosenCell(deductions));
+                        deductions.getSelectionModel().select(0);
+                        interactWithDialog(stage, (Button) dialog.lookup("#overrideDeductionButton"), form -> {
+                            List<TextInputControl> inputs = formInputs(form);
+                            assertEquals(1, inputs.size());
+                            inputs.get(0).setText("3");
+                        });
+                        assertTrue(deductions.getItems().get(0).toString().contains("(-3) Retard"));
+                        assertEquals("Note totale : -3 points (-30 %)", copyTotal.getText());
+                    });
+                    long deduction = ((Number) database.query(
+                            "SELECT id FROM deduction WHERE texte=?", "Retard").get(0).get("id")).longValue();
+                    assertEquals(1, database.query(
+                            "SELECT * FROM deduction_choisie WHERE copie_id=? AND deduction_id=?",
+                            firstCopy, deduction).size());
+                    nextCopy.fire();
+                    assertEquals("Note totale : 0 points (0 %)", copyTotal.getText());
+                    interactWithDialog(stage, manageDeductions, dialog -> {
+                        deductionsRef.set((ListView<?>) dialog.lookup("#deductions"));
+                        assertTrue(deductionsRef.get().getItems().get(0).toString().startsWith("[ ]"));
+                    });
+                    previousCopy.fire();
+                    assertEquals("Note totale : -3 points (-30 %)", copyTotal.getText());
+                    interactWithDialog(stage, manageDeductions, dialog -> {
+                        deductionsRef.set((ListView<?>) dialog.lookup("#deductions"));
+                        assertTrue(deductionsRef.get().getItems().get(0).toString().startsWith("[X]"));
+                        assertTrue(deductionsRef.get().getItems().get(0).toString().contains("(-3) Retard"));
+                    });
+                    assertNotNull(grading.lookup("#criterionPoints"));
                     ListView<?> criteria = (ListView<?>) grading.lookup("#gradingCriteria");
                     criteria.getSelectionModel().select(0);
+                    TextField criterionPoints = (TextField) grading.lookup("#criterionPoints");
+                    assertEquals(0, ((Number) ((Row) criteria.getItems().get(0)).data()
+                            .get("points_entered")).intValue());
+                    root.applyCss();
+                    root.layout();
+                    assertTrue(criteria.lookupAll(".list-cell").stream()
+                            .filter(ListCell.class::isInstance).map(ListCell.class::cast)
+                            .anyMatch(cell -> cell.getItem() instanceof Row row && row.id() == criterion
+                                    && cell.getPseudoClassStates().contains(
+                                            PseudoClass.getPseudoClass("points-missing"))));
+                    List<Button> quickButtons = ((javafx.scene.layout.FlowPane) grading.lookup("#quickPoints"))
+                            .getChildren().stream().map(Button.class::cast).toList();
+                    assertEquals(List.of("10", "9", "8", "7", "6", "5",
+                            "4", "3", "2", "1", "0"),
+                            quickButtons.stream().map(Button::getText).toList());
+                    assertEquals("100% de la pondération", quickButtons.get(0).getTooltip().getText());
+                    assertEquals("0% de la pondération", quickButtons.get(10).getTooltip().getText());
+                    assertFalse(quickButtons.get(5).isDisabled());
+                    quickButtons.get(5).fire();
+                    assertEquals(5.0, ((Number) database.query(
+                            "SELECT points FROM note WHERE copie_id=? AND cible=?",
+                            firstCopy, "C:" + criterion).get(0).get("points")).doubleValue());
+                    assertEquals("Note totale : 2 points (20 %)", copyTotal.getText());
+                    criterionPoints.setText("0");
+                    assertEquals(0.0, ((Number) database.query(
+                            "SELECT points FROM note WHERE copie_id=? AND cible=?", firstCopy, "C:" + criterion)
+                            .get(0).get("points")).doubleValue());
+                    assertEquals("Note totale : -3 points (-30 %)", copyTotal.getText());
+                    assertEquals(1, ((Number) ((Row) criteria.getItems().get(0)).data()
+                            .get("points_entered")).intValue());
+                    assertFalse(criteria.lookupAll(".list-cell").stream()
+                            .filter(ListCell.class::isInstance).map(ListCell.class::cast)
+                            .anyMatch(cell -> cell.getItem() instanceof Row row && row.id() == criterion
+                                    && cell.getPseudoClassStates().contains(
+                                            PseudoClass.getPseudoClass("points-missing"))));
+                    criterionPoints.setText("5.9");
+                    assertEquals(5.9, ((Number) database.query("SELECT points FROM note WHERE copie_id=? AND cible=?",
+                            firstCopy, "C:" + criterion).get(0).get("points")).doubleValue());
+                    assertEquals("Note totale : 2.9 points (29 %)", copyTotal.getText());
+                    database.execute("UPDATE critere SET ponderation=100 WHERE id=?", criterion);
+                    main.refreshAll();
+                    assertEquals("Note totale : 2.9 points", copyTotal.getText());
+                    assertEquals("100", quickButtons.get(0).getText());
+                    database.execute("UPDATE critere SET ponderation=10 WHERE id=?", criterion);
+                    main.refreshAll();
+                    assertEquals("Note totale : 2.9 points (29 %)", copyTotal.getText());
+                    assertEquals("10", quickButtons.get(0).getText());
                     ListView<?> blocks = (ListView<?>) grading.lookup("#gradingBlocks");
-                    blocks.getSelectionModel().select(2);
-                    assertFalse(grading.lookup("#selectBlockButton").isDisabled());
+                    assertTrue(blocks.getItems().stream().map(Object::toString)
+                            .anyMatch(label -> label.contains("Bien [0 – 59] — critère [0 – 5.9]")));
+                    assertNull(grading.lookup("#selectBlockButton"));
+                    clickBlock(blocks, 2);
+                    assertFalse(blocks.getItems().get(2).toString().startsWith("[X]"));
                     assertTrue(grading.lookup("#toggleCommentButton").isDisabled());
-                    ((Button) grading.lookup("#selectBlockButton")).fire();
-                    assertTrue(grading.lookup("#selectBlockButton").isDisabled());
                     assertEquals(1, database.query("SELECT * FROM choix WHERE copie_id=? AND bloc_id=?", firstCopy, block).size());
-
+                    clickBlock(blocks, 2);
+                    assertEquals(0, database.query("SELECT * FROM choix WHERE copie_id=? AND bloc_id=?",
+                            firstCopy, block).size());
+                    clickBlock(blocks, 2);
+                    assertEquals(1, database.query("SELECT * FROM choix WHERE copie_id=? AND bloc_id=?",
+                            firstCopy, block).size());
+                    clickBlock(blocks, 0);
+                    clickBlock(blocks, 1);
+                    assertEquals(3, database.query("SELECT * FROM choix WHERE copie_id=? AND critere_id=?",
+                            firstCopy, criterion).size());
                     ListView<?> comments = (ListView<?>) grading.lookup("#comments");
+                    assertEquals(1, comments.getItems().size());
+                    blocks.getSelectionModel().clearSelection();
+                    assertEquals(1, comments.getItems().size());
                     comments.getSelectionModel().select(0);
                     assertFalse(grading.lookup("#toggleCommentButton").isDisabled());
                     assertTrue(grading.lookup("#overrideCommentButton").isDisabled());
-                    ((Button) grading.lookup("#toggleCommentButton")).fire();
+                    clickRow(comments, 0);
                     assertFalse(grading.lookup("#overrideCommentButton").isDisabled());
                     assertEquals(1, database.query("SELECT * FROM commentaire_choisi WHERE copie_id=? AND commentaire_id=?", firstCopy, comment).size());
-                    assertEquals(2, ((ListView<?>) grading.lookup("#scores")).getItems().size());
+                    assertTrue(comments.getItems().get(0).toString()
+                            .contains("(-2) Commentaire\nsur deux lignes"));
+                    root.applyCss();
+                    root.layout();
+                    assertTrue(hasChosenCell(comments));
+
+                    interactWithDialog(stage, (Button) grading.lookup("#addCommentButton"), dialog -> {
+                        List<TextInputControl> inputs = formInputs(dialog);
+                        inputs.get(0).setText("Commentaire à supprimer");
+                        inputs.get(1).setText("1");
+                    });
+                    long deletableComment = ((Number) database.query(
+                            "SELECT id FROM commentaire WHERE texte=?", "Commentaire à supprimer").get(0).get("id"))
+                            .longValue();
+                    database.insert("INSERT INTO commentaire_choisi(copie_id,commentaire_id) VALUES(?,?)",
+                            firstCopy, deletableComment);
+                    database.insert("INSERT INTO commentaire_choisi(copie_id,commentaire_id) VALUES(?,?)",
+                            secondCopy, deletableComment);
+                    main.refreshGrading();
+                    Row deletableRow = comments.getItems().stream().map(Row.class::cast)
+                            .filter(row -> row.id() == deletableComment).findFirst().orElseThrow();
+                    comments.getSelectionModel().select(comments.getItems().indexOf(deletableRow));
+                    interactWithDialog(stage, (Button) grading.lookup("#deleteCommentButton"), dialog ->
+                            assertTrue(dialog.getContentText().contains("2 copies")));
+                    assertTrue(database.query("SELECT id FROM commentaire WHERE id=?", deletableComment).isEmpty());
+                    assertTrue(database.query("SELECT * FROM commentaire_choisi WHERE commentaire_id=?",
+                            deletableComment).isEmpty());
+                    assertEquals(1, comments.getItems().size());
+                    comments.getSelectionModel().select(0);
 
                     copySelector.getSelectionModel().select(1);
                     assertEquals(secondCopy, ((Row) ((ListView<?>) copies.lookup("#copies")).getSelectionModel().getSelectedItem()).id());
                     assertTrue(copies.lookup("#anonymiseButton").isDisabled());
                     assertFalse(copies.lookup("#deanonymiseButton").isDisabled());
                     assertTrue(criteria.getItems().get(0).toString().startsWith("[ ]"));
-                    assertTrue(grading.lookup("#toggleCommentButton").isDisabled());
+                    assertTrue(comments.getItems().get(0).toString().startsWith("[ ]"));
+                    assertFalse(grading.lookup("#toggleCommentButton").isDisabled());
                     assertTrue(grading.lookup("#overrideCommentButton").isDisabled());
                     copySelector.getSelectionModel().select(0);
                     assertTrue(criteria.getItems().get(0).toString().startsWith("[X]"));
@@ -195,42 +369,57 @@ class FxmlWorkflowTest {
                     });
                     assertEquals(temp.toString(), database.query("SELECT exports FROM evaluation WHERE id=?", evaluation).get(0).get("exports"));
                     assertEquals(firstCopy, ((Row) copySelector.getSelectionModel().getSelectedItem()).id());
-                    assertFalse(grading.lookup("#exportCopyButton").isDisabled());
-                    assertFalse(grading.lookup("#exportAllButton").isDisabled());
-                    copySelector.getSelectionModel().select(1);
+                    assertFalse(copies.lookup("#exportCopyButton").isDisabled());
+                    assertFalse(copies.lookup("#exportAllButton").isDisabled());
+                    ((Button) copies.lookup("#exportCopyButton")).fire();
+                    assertTrue(java.nio.file.Files.isRegularFile(temp.resolve("Alpha, A.docx")));
+                    database.execute("UPDATE copie SET nom='',prenom='' WHERE id=?", secondCopy);
+                    main.refreshAll();
+                    Row unassociatedCopy = copySelector.getItems().stream().map(Row.class::cast)
+                            .filter(row -> row.id() == secondCopy).findFirst().orElseThrow();
+                    copySelector.getSelectionModel().select(copySelector.getItems().indexOf(unassociatedCopy));
+                    assertFalse(copies.lookup("#exportCopyButton").isDisabled());
+                    assertFalse(copies.lookup("#exportAllButton").isDisabled());
+                    assertFalse(copyList.getItems().stream().map(Object::toString)
+                            .anyMatch(label -> label.contains("association à compléter")));
                     interactWithDialog(stage, (Button) copies.lookup("#editStudentButton"), dialog -> {
                         List<TextInputControl> inputs = formInputs(dialog);
                         inputs.get(0).setText("Alpha");
                         inputs.get(1).setText("A");
                     });
-                    assertFalse(grading.lookup("#exportCopyButton").isDisabled());
-                    assertTrue(grading.lookup("#exportAllButton").isDisabled());
+                    assertFalse(copies.lookup("#exportCopyButton").isDisabled());
+                    assertTrue(copies.lookup("#exportAllButton").isDisabled());
                     interactWithDialog(stage, (Button) copies.lookup("#editStudentButton"), dialog ->
                             formInputs(dialog).get(0).setText("Nom/interdit"));
-                    assertTrue(grading.lookup("#exportCopyButton").isDisabled());
-                    assertTrue(grading.lookup("#exportAllButton").isDisabled());
+                    assertTrue(copies.lookup("#exportCopyButton").isDisabled());
+                    assertTrue(copies.lookup("#exportAllButton").isDisabled());
                     interactWithDialog(stage, (Button) copies.lookup("#editStudentButton"), dialog -> {
                         List<TextInputControl> inputs = formInputs(dialog);
                         inputs.get(0).setText("Beta");
                         inputs.get(1).setText("B");
+                        inputs.get(2).setText("0012345");
                     });
-                    assertFalse(grading.lookup("#exportCopyButton").isDisabled());
-                    assertFalse(grading.lookup("#exportAllButton").isDisabled());
+                    assertEquals("0012345", database.query("SELECT da FROM copie WHERE id=?", secondCopy)
+                            .get(0).get("da"));
+                    assertTrue(((ListView<?>) copies.lookup("#copies")).getItems().stream()
+                            .anyMatch(row -> row.toString().contains("Beta, B (0012345)")));
+                    assertFalse(copies.lookup("#exportCopyButton").isDisabled());
+                    assertFalse(copies.lookup("#exportAllButton").isDisabled());
                     interactWithDialog(stage, (Button) grid.lookup("#addLevelButton"), dialog -> {
                         List<TextInputControl> inputs = formInputs(dialog);
                         assertTrue(dialog.lookupButton(ButtonType.OK).isDisabled());
                         inputs.get(0).setText("Très bien");
-                        inputs.get(1).setText("10");
-                        inputs.get(2).setText("20");
+                        inputs.get(1).setText("50");
+                        inputs.get(2).setText("60");
                         assertTrue(dialog.lookupButton(ButtonType.OK).isDisabled());
-                        inputs.get(1).setText("10,1");
+                        inputs.get(1).setText("59,1");
                         assertFalse(dialog.lookupButton(ButtonType.OK).isDisabled());
                     });
                     interactWithDialog(stage, (Button) grid.lookup("#resetBlocksButton"), dialog ->
-                            assertTrue(dialog.getContentText().contains("commentaires")));
+                            assertTrue(dialog.getContentText().contains("conservés")));
                     assertEquals(0, database.query("SELECT id FROM bloc WHERE critere_id=?", criterion).size());
-                    assertEquals(0, database.query("SELECT id FROM commentaire WHERE bloc_id=?", block).size());
-                    assertEquals(0, database.query("SELECT * FROM commentaire_choisi WHERE copie_id=? AND commentaire_id=?",
+                    assertEquals(1, database.query("SELECT id FROM commentaire WHERE critere_id=?", criterion).size());
+                    assertEquals(1, database.query("SELECT * FROM commentaire_choisi WHERE copie_id=? AND commentaire_id=?",
                             firstCopy, comment).size());
                     assertEquals(0, database.query("SELECT * FROM choix WHERE copie_id=? AND critere_id=?",
                             firstCopy, criterion).size());
@@ -249,12 +438,12 @@ class FxmlWorkflowTest {
                             "Indicateur un\nIndicateur deux").get(0).get("id")).longValue();
                     ListView<?> gridCriteria = (ListView<?>) grid.lookup("#criteria");
                     assertEquals(createdCriterion, ((Row) gridCriteria.getSelectionModel().getSelectedItem()).id());
-                    assertEquals("Total des points : 7.5", ((javafx.scene.control.Label) grid.lookup("#totalPoints")).getText());
+                    assertEquals("Total des points : 12.5", ((javafx.scene.control.Label) grid.lookup("#totalPoints")).getText());
 
                     long criterionBlock = database.insert("INSERT INTO bloc(critere_id,niveau_id,texte) VALUES(?,?,?)",
                             createdCriterion, level, "Bloc du critère supprimé");
-                    long criterionComment = database.insert("INSERT INTO commentaire(bloc_id,texte,perte) VALUES(?,?,?)",
-                            criterionBlock, "Commentaire du critère supprimé", 1);
+                    long criterionComment = database.insert("INSERT INTO commentaire(critere_id,texte,perte) VALUES(?,?,?)",
+                            createdCriterion, "Commentaire du critère supprimé", 1);
                     database.execute("INSERT INTO choix(copie_id,critere_id,bloc_id) VALUES(?,?,?)",
                             firstCopy, createdCriterion, criterionBlock);
                     database.execute("INSERT INTO commentaire_choisi(copie_id,commentaire_id) VALUES(?,?)",
@@ -275,15 +464,15 @@ class FxmlWorkflowTest {
                             createdCriterion).size());
                     assertEquals(0, database.query("SELECT * FROM note WHERE copie_id=? AND cible IN (?,?)",
                             firstCopy, "C:" + createdCriterion, "R:ZZZ").size());
-                    assertEquals("Total des points : 5.0", ((javafx.scene.control.Label) grid.lookup("#totalPoints")).getText());
+                    assertEquals("Total des points : 10", ((javafx.scene.control.Label) grid.lookup("#totalPoints")).getText());
 
                     long levelToDelete = database.insert(
                             "INSERT INTO niveau(evaluation_id,nom,minimum,maximum) VALUES(?,?,?,?)",
                             evaluation, "À supprimer", 100, 200);
                     long levelBlock = database.insert("INSERT INTO bloc(critere_id,niveau_id,texte) VALUES(?,?,?)",
                             criterion, levelToDelete, "Bloc du niveau supprimé");
-                    long levelComment = database.insert("INSERT INTO commentaire(bloc_id,texte,perte) VALUES(?,?,?)",
-                            levelBlock, "Commentaire du niveau supprimé", 1);
+                    long levelComment = database.insert("INSERT INTO commentaire(critere_id,texte,perte) VALUES(?,?,?)",
+                            criterion, "Commentaire du niveau supprimé", 1);
                     database.execute("INSERT INTO choix(copie_id,critere_id,bloc_id) VALUES(?,?,?)",
                             firstCopy, criterion, levelBlock);
                     database.execute("INSERT INTO commentaire_choisi(copie_id,commentaire_id) VALUES(?,?)",
@@ -297,10 +486,43 @@ class FxmlWorkflowTest {
                             assertTrue(dialog.getContentText().contains("blocs")));
                     assertEquals(0, database.query("SELECT id FROM niveau WHERE id=?", levelToDelete).size());
                     assertEquals(0, database.query("SELECT id FROM bloc WHERE id=?", levelBlock).size());
-                    assertEquals(0, database.query("SELECT id FROM commentaire WHERE id=?", levelComment).size());
-                    assertEquals(0, database.query("SELECT * FROM commentaire_choisi WHERE commentaire_id=?",
+                    assertEquals(1, database.query("SELECT id FROM commentaire WHERE id=?", levelComment).size());
+                    assertEquals(1, database.query("SELECT * FROM commentaire_choisi WHERE commentaire_id=?",
                             levelComment).size());
                     assertEquals(0, database.query("SELECT * FROM choix WHERE bloc_id=?", levelBlock).size());
+
+                    Button addCopyButton = (Button) copies.lookup("#addCopyButton");
+                    assertFalse(addCopyButton.isDisabled());
+                    interactWithDialog(stage, addCopyButton, dialog -> {
+                        List<TextInputControl> inputs = formInputs(dialog);
+                        inputs.get(0).setText("Nouvelle");
+                        inputs.get(1).setText("Copie");
+                        assertFalse(dialog.lookupButton(ButtonType.OK).isDisabled());
+                    });
+                    long addedCopy = ((Number) database.query(
+                            "SELECT id FROM copie WHERE evaluation_id=? AND dossier=?",
+                            evaluation, "Nouvelle, Copie").get(0).get("id")).longValue();
+                    java.nio.file.Path addedFolder = temp.resolve("Nouvelle, Copie");
+                    assertTrue(java.nio.file.Files.isDirectory(addedFolder));
+                    Row addedRow = copyList.getItems().stream().map(Row.class::cast)
+                            .filter(row -> row.id() == addedCopy).findFirst().orElseThrow();
+                    copyList.getSelectionModel().select(copyList.getItems().indexOf(addedRow));
+                    interactWithDialog(stage, (Button) copies.lookup("#deleteCopyButton"), dialog ->
+                            assertTrue(dialog.getContentText().contains("conservé")));
+                    assertTrue(database.query("SELECT id FROM copie WHERE id=?", addedCopy).isEmpty());
+                    assertTrue(java.nio.file.Files.isDirectory(addedFolder));
+
+                    java.nio.file.Path firstCopyFolder = java.nio.file.Files.createDirectory(temp.resolve("a"));
+                    java.nio.file.Path secondCopyFolder = java.nio.file.Files.createDirectory(temp.resolve("b"));
+                    java.nio.file.Files.writeString(firstCopyFolder.resolve("keep.txt"), "keep");
+                    java.nio.file.Files.writeString(secondCopyFolder.resolve("keep.txt"), "keep");
+                    interactWithDialog(stage, (Button) copies.lookup("#deleteAllCopiesButton"), dialog ->
+                            assertTrue(dialog.getContentText().contains("2 entrée(s)")));
+                    assertEquals(0, database.query("SELECT id FROM copie WHERE evaluation_id=?", evaluation).size());
+                    assertEquals(0, database.query("SELECT * FROM choix").size());
+                    assertEquals("keep", java.nio.file.Files.readString(firstCopyFolder.resolve("keep.txt")));
+                    assertEquals("keep", java.nio.file.Files.readString(secondCopyFolder.resolve("keep.txt")));
+
                     interactWithDialog(stage, (Button) root.lookup("#addSessionButton"), dialog -> {
                         TextField name = (TextField) dialog.lookup(".text-field");
                         assertTrue(dialog.lookupButton(ButtonType.OK).isDisabled());
@@ -311,11 +533,19 @@ class FxmlWorkflowTest {
                     });
                     assertEquals(1, database.query("SELECT id FROM session WHERE nom=?", "Nouvelle session").size());
                     assertTrue(grid.lookup("#addCriterionButton").isDisabled());
-                    assertTrue(grading.lookup("#exportCopyButton").isDisabled());
+                    assertTrue(copies.lookup("#exportCopyButton").isDisabled());
                 } finally {
                     stage.close();
                 }
 
+                FXMLLoader reopenedLoader = new FXMLLoader(getClass().getResource("main-view.fxml"));
+                Parent reopenedRoot = reopenedLoader.load();
+                Stage reopenedStage = new Stage();
+                reopenedStage.setScene(new Scene(reopenedRoot, 1400, 800));
+                MainController reopenedMain = (MainController) reopenedLoader.getController();
+                reopenedMain.configure(database, reopenedStage);
+                assertEquals(evaluation, reopenedMain.evaluationId());
+                reopenedStage.close();
             }
             return null;
         });
@@ -334,6 +564,52 @@ class FxmlWorkflowTest {
                 .map(TextInputControl.class::cast).toList();
     }
 
+    /** Simule un clic sur une cellule de bloc et laisse le contrôleur enregistrer son état. */
+    private static void clickBlock(ListView<?> blocks, int index) {
+        clickRow(blocks, index);
+    }
+
+    /** Simule un clic sur une ligne de liste pour déclencher sa sélection directe. */
+    private static void clickRow(ListView<?> list, int index) {
+        list.getSelectionModel().clearAndSelect(index);
+        Row row = (Row) list.getItems().get(index);
+        class TestCell extends ListCell<Row> {
+            void show(Row item) {
+                updateItem(item, false);
+            }
+        }
+        TestCell cell = new TestCell();
+        cell.show(row);
+        MouseEvent click = new MouseEvent(MouseEvent.MOUSE_CLICKED, 1, 1, 1, 1, MouseButton.PRIMARY, 1,
+                false, false, false, false, true, false, false, true, false, false,
+                new PickResult(cell, 1, 1));
+        list.getOnMouseClicked().handle(click);
+    }
+
+    private static boolean hasChosenCell(ListView<?> list) {
+        return list.lookupAll(".list-cell").stream()
+                .filter(ListCell.class::isInstance).map(ListCell.class::cast)
+                .anyMatch(cell -> cell.getPseudoClassStates().contains(PseudoClass.getPseudoClass("chosen")));
+    }
+
+    /** Ferme automatiquement les alertes à bouton OK unique; les dialogues testés restent manuels. */
+    private static void autoDismissSimplePopups() {
+        Window.getWindows().addListener((ListChangeListener<Window>) change -> {
+            while (change.next()) {
+                if (!change.wasAdded()) continue;
+                for (Window window : change.getAddedSubList()) {
+                    Platform.runLater(() -> {
+                        if (!window.isShowing() || window.getScene() == null
+                                || !(window.getScene().getRoot() instanceof DialogPane dialog)
+                                || dialog.getButtonTypes().size() != 1
+                                || !dialog.getButtonTypes().contains(ButtonType.OK)) return;
+                        ((Button) dialog.lookupButton(ButtonType.OK)).fire();
+                    });
+                }
+            }
+        });
+    }
+
     /** Remplit puis confirme un dialogue modal et propage les erreurs de l'interaction. */
     private static void interactWithDialog(Stage owner, Button button, Consumer<DialogPane> edit) {
         AtomicReference<Throwable> failure = new AtomicReference<>();
@@ -341,14 +617,22 @@ class FxmlWorkflowTest {
             DialogPane pane = null;
             try {
                 Window window = Window.getWindows().stream()
-                        .filter(candidate -> candidate.isShowing() && candidate != owner)
-                        .findFirst().orElseThrow();
+                        .filter(candidate -> candidate.isShowing() && candidate != owner
+                                && candidate.getScene() != null
+                                && candidate.getScene().getRoot() instanceof DialogPane)
+                        .reduce((first, second) -> second).orElseThrow();
                 pane = (DialogPane) window.getScene().getRoot();
                 edit.accept(pane);
             } catch (Throwable exception) {
                 failure.set(exception);
             } finally {
-                if (pane != null) ((Button) pane.lookupButton(failure.get() == null ? ButtonType.OK : ButtonType.CANCEL)).fire();
+                if (pane != null) {
+                    ButtonType buttonTypeToFire = failure.get() == null
+                            ? (pane.getButtonTypes().contains(ButtonType.CLOSE) ? ButtonType.CLOSE : ButtonType.OK)
+                            : (pane.getButtonTypes().contains(ButtonType.CANCEL) ? ButtonType.CANCEL
+                                    : ButtonType.CLOSE);
+                    ((Button) pane.lookupButton(buttonTypeToFire)).fire();
+                }
             }
         });
         button.fire();

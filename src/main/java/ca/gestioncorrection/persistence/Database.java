@@ -38,15 +38,24 @@ public final class Database implements AutoCloseable {
             s.executeUpdate("CREATE TABLE IF NOT EXISTS session (id INTEGER PRIMARY KEY, nom TEXT NOT NULL)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS cours (id INTEGER PRIMARY KEY, session_id INTEGER NOT NULL REFERENCES session(id), nom TEXT NOT NULL)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS evaluation (id INTEGER PRIMARY KEY, cours_id INTEGER NOT NULL REFERENCES cours(id), nom TEXT NOT NULL, copies TEXT NOT NULL DEFAULT '', exports TEXT NOT NULL DEFAULT '')");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS application_state (id INTEGER PRIMARY KEY CHECK(id=1), last_evaluation_id INTEGER NOT NULL REFERENCES evaluation(id))");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS grille_lock (evaluation_id INTEGER PRIMARY KEY REFERENCES evaluation(id), locked INTEGER NOT NULL DEFAULT 0 CHECK(locked IN (0,1)))");
-            s.executeUpdate("CREATE TABLE IF NOT EXISTS copie (id INTEGER PRIMARY KEY, evaluation_id INTEGER NOT NULL REFERENCES evaluation(id), dossier TEXT NOT NULL, original TEXT NOT NULL, nom TEXT NOT NULL DEFAULT '', prenom TEXT NOT NULL DEFAULT '', anonyme INTEGER NOT NULL DEFAULT 0, UNIQUE(evaluation_id,dossier), UNIQUE(evaluation_id,original))");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS copie (id INTEGER PRIMARY KEY, evaluation_id INTEGER NOT NULL REFERENCES evaluation(id), dossier TEXT NOT NULL, original TEXT NOT NULL, nom TEXT NOT NULL DEFAULT '', prenom TEXT NOT NULL DEFAULT '', da TEXT NOT NULL DEFAULT '', anonyme INTEGER NOT NULL DEFAULT 0, UNIQUE(evaluation_id,dossier), UNIQUE(evaluation_id,original))");
+            migrateStudentNumber();
+            s.executeUpdate("CREATE UNIQUE INDEX IF NOT EXISTS copie_anonyme_dossier_unique ON copie(dossier) WHERE anonyme=1");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS copie_fichier_anonyme (copie_id INTEGER NOT NULL REFERENCES copie(id) ON DELETE CASCADE, chemin_original TEXT NOT NULL, chemin_anonyme TEXT NOT NULL, PRIMARY KEY(copie_id,chemin_original), UNIQUE(copie_id,chemin_anonyme))");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS niveau (id INTEGER PRIMARY KEY, evaluation_id INTEGER NOT NULL REFERENCES evaluation(id), nom TEXT NOT NULL, minimum REAL NOT NULL, maximum REAL NOT NULL)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS critere (id INTEGER PRIMARY KEY, evaluation_id INTEGER NOT NULL REFERENCES evaluation(id), region TEXT NOT NULL DEFAULT '', nom TEXT NOT NULL, indicateur TEXT NOT NULL, ponderation REAL NOT NULL)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS bloc (id INTEGER PRIMARY KEY, critere_id INTEGER NOT NULL REFERENCES critere(id), niveau_id INTEGER NOT NULL REFERENCES niveau(id), texte TEXT NOT NULL)");
-            s.executeUpdate("CREATE TABLE IF NOT EXISTS choix (copie_id INTEGER NOT NULL REFERENCES copie(id), critere_id INTEGER NOT NULL REFERENCES critere(id), bloc_id INTEGER NOT NULL REFERENCES bloc(id), PRIMARY KEY(copie_id,critere_id))");
-            s.executeUpdate("CREATE TABLE IF NOT EXISTS commentaire (id INTEGER PRIMARY KEY, bloc_id INTEGER NOT NULL REFERENCES bloc(id), texte TEXT NOT NULL, perte REAL NOT NULL)");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS choix (copie_id INTEGER NOT NULL REFERENCES copie(id), critere_id INTEGER NOT NULL REFERENCES critere(id), bloc_id INTEGER NOT NULL REFERENCES bloc(id), PRIMARY KEY(copie_id,critere_id,bloc_id))");
+            migrateChoicesToMultipleSelection();
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS commentaire (id INTEGER PRIMARY KEY, critere_id INTEGER NOT NULL REFERENCES critere(id), texte TEXT NOT NULL, perte REAL NOT NULL)");
+            migrateCommentsToCriteria();
             s.executeUpdate("CREATE TABLE IF NOT EXISTS commentaire_choisi (copie_id INTEGER NOT NULL REFERENCES copie(id), commentaire_id INTEGER NOT NULL REFERENCES commentaire(id), perte_override REAL, PRIMARY KEY(copie_id,commentaire_id))");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS note (copie_id INTEGER NOT NULL REFERENCES copie(id), cible TEXT NOT NULL, points REAL NOT NULL, PRIMARY KEY(copie_id,cible))");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS deduction (id INTEGER PRIMARY KEY, evaluation_id INTEGER NOT NULL REFERENCES evaluation(id), texte TEXT NOT NULL, perte REAL NOT NULL)");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS deduction_choisie (copie_id INTEGER NOT NULL REFERENCES copie(id), deduction_id INTEGER NOT NULL REFERENCES deduction(id), perte_override REAL, PRIMARY KEY(copie_id,deduction_id))");
+            migrateLegacyDeductions();
         } catch (SQLException e) {
             try {
                 connection.close();
@@ -54,6 +63,135 @@ public final class Database implements AutoCloseable {
                 e.addSuppressed(closeFailure);
             }
             throw e;
+        }
+    }
+
+    /** Convertit les déductions numériques existantes en commentaires de déduction sélectionnés. */
+    private void migrateLegacyDeductions() throws SQLException {
+        List<Map<String, Object>> legacy = query(
+                "SELECT n.copie_id,c.evaluation_id,n.points FROM note n "
+                        + "JOIN copie c ON c.id=n.copie_id WHERE n.cible='D:'");
+        if (legacy.isEmpty()) return;
+
+        beginTransaction();
+        try {
+            for (Map<String, Object> row : legacy) {
+                long evaluationId = ((Number) row.get("evaluation_id")).longValue();
+                long copyId = ((Number) row.get("copie_id")).longValue();
+                List<Map<String, Object>> templates = query(
+                        "SELECT id FROM deduction WHERE evaluation_id=? AND texte=? ORDER BY id LIMIT 1",
+                        evaluationId, "Déduction antérieure");
+                long deductionId = templates.isEmpty()
+                        ? insert("INSERT INTO deduction(evaluation_id,texte,perte) VALUES(?,?,?)",
+                                evaluationId, "Déduction antérieure", 0)
+                        : ((Number) templates.get(0).get("id")).longValue();
+                double loss = Math.abs(((Number) row.get("points")).doubleValue());
+                execute("INSERT OR REPLACE INTO deduction_choisie(copie_id,deduction_id,perte_override) VALUES(?,?,?)",
+                        copyId, deductionId, loss);
+            }
+            execute("DELETE FROM note WHERE cible='D:'");
+            commit();
+        } catch (SQLException exception) {
+            try {
+                rollback();
+            } catch (SQLException rollbackFailure) {
+                exception.addSuppressed(rollbackFailure);
+            }
+            throw exception;
+        } finally {
+            endTransaction();
+        }
+    }
+
+    /** Ajoute le numéro de DA aux bases de copies créées avant sa prise en charge. */
+    private void migrateStudentNumber() throws SQLException {
+        try (Statement statement = connection.createStatement();
+             ResultSet columns = statement.executeQuery("PRAGMA table_info(copie)")) {
+            while (columns.next()) {
+                if ("da".equals(columns.getString("name"))) return;
+            }
+        }
+        try (Statement statement = connection.createStatement()) {
+            statement.executeUpdate("ALTER TABLE copie ADD COLUMN da TEXT NOT NULL DEFAULT ''");
+        }
+    }
+
+    /** Migre l'ancienne clé unique par critère en clé autorisant plusieurs blocs choisis. */
+    private void migrateChoicesToMultipleSelection() throws SQLException {
+        Map<String, Integer> primaryKeys = new LinkedHashMap<>();
+        try (Statement statement = connection.createStatement();
+             ResultSet columns = statement.executeQuery("PRAGMA table_info(choix)")) {
+            while (columns.next()) {
+                int position = columns.getInt("pk");
+                if (position > 0) primaryKeys.put(columns.getString("name"), position);
+            }
+        }
+
+        if (primaryKeys.size() == 3 && Integer.valueOf(1).equals(primaryKeys.get("copie_id"))
+                && Integer.valueOf(2).equals(primaryKeys.get("critere_id"))
+                && Integer.valueOf(3).equals(primaryKeys.get("bloc_id"))) return;
+
+        boolean autoCommit = connection.getAutoCommit();
+        connection.setAutoCommit(false);
+        try (Statement statement = connection.createStatement()) {
+            statement.executeUpdate("CREATE TABLE choix_multiple_migration (copie_id INTEGER NOT NULL REFERENCES copie(id), "
+                    + "critere_id INTEGER NOT NULL REFERENCES critere(id), bloc_id INTEGER NOT NULL REFERENCES bloc(id), "
+                    + "PRIMARY KEY(copie_id,critere_id,bloc_id))");
+            statement.executeUpdate("INSERT OR IGNORE INTO choix_multiple_migration(copie_id,critere_id,bloc_id) "
+                    + "SELECT copie_id,critere_id,bloc_id FROM choix");
+            statement.executeUpdate("DROP TABLE choix");
+            statement.executeUpdate("ALTER TABLE choix_multiple_migration RENAME TO choix");
+            connection.commit();
+        } catch (SQLException exception) {
+            try {
+                connection.rollback();
+            } catch (SQLException rollbackFailure) {
+                exception.addSuppressed(rollbackFailure);
+            }
+            throw exception;
+        } finally {
+            connection.setAutoCommit(autoCommit);
+        }
+    }
+
+    /** Migre les commentaires hérités des blocs vers leur critère sans perdre leurs choix par copie. */
+    private void migrateCommentsToCriteria() throws SQLException {
+        Map<String, Integer> columns = new LinkedHashMap<>();
+        try (Statement statement = connection.createStatement();
+             ResultSet result = statement.executeQuery("PRAGMA table_info(commentaire)")) {
+            while (result.next()) columns.put(result.getString("name"), result.getInt("cid"));
+        }
+        if (columns.containsKey("critere_id")) return;
+        if (!columns.containsKey("bloc_id")) {
+            throw new SQLException("Le schéma de la table commentaire n'est pas reconnu.");
+        }
+
+        boolean autoCommit = connection.getAutoCommit();
+        try (Statement statement = connection.createStatement()) {
+            statement.execute("PRAGMA foreign_keys=OFF");
+        }
+        connection.setAutoCommit(false);
+        try (Statement statement = connection.createStatement()) {
+            statement.executeUpdate("CREATE TABLE commentaire_criterion_migration (id INTEGER PRIMARY KEY, "
+                    + "critere_id INTEGER NOT NULL REFERENCES critere(id), texte TEXT NOT NULL, perte REAL NOT NULL)");
+            statement.executeUpdate("INSERT INTO commentaire_criterion_migration(id,critere_id,texte,perte) "
+                    + "SELECT c.id,b.critere_id,c.texte,c.perte FROM commentaire c "
+                    + "JOIN bloc b ON b.id=c.bloc_id");
+            statement.executeUpdate("DROP TABLE commentaire");
+            statement.executeUpdate("ALTER TABLE commentaire_criterion_migration RENAME TO commentaire");
+            connection.commit();
+        } catch (SQLException exception) {
+            try {
+                connection.rollback();
+            } catch (SQLException rollbackFailure) {
+                exception.addSuppressed(rollbackFailure);
+            }
+            throw exception;
+        } finally {
+            connection.setAutoCommit(autoCommit);
+            try (Statement statement = connection.createStatement()) {
+                statement.execute("PRAGMA foreign_keys=ON");
+            }
         }
     }
 
