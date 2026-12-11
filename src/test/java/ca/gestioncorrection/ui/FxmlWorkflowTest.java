@@ -4,6 +4,7 @@ import ca.gestioncorrection.persistence.Database;
 import javafx.application.Platform;
 import javafx.collections.ListChangeListener;
 import javafx.css.PseudoClass;
+import javafx.geometry.Pos;
 import javafx.fxml.FXMLLoader;
 import javafx.scene.Parent;
 import javafx.scene.Scene;
@@ -203,6 +204,8 @@ class FxmlWorkflowTest {
                     previousCopy.fire();
                     assertEquals(0, copySelector.getSelectionModel().getSelectedIndex());
                     Button manageDeductions = (Button) grading.lookup("#manageDeductionsButton");
+                    assertSame(copyTotal.getParent(), manageDeductions.getParent());
+                    assertEquals(Pos.CENTER_LEFT, ((javafx.scene.layout.HBox) copyTotal.getParent()).getAlignment());
                     AtomicReference<ListView<?>> deductionsRef = new AtomicReference<>();
                     interactWithDialog(stage, manageDeductions, dialog -> {
                         ListView<?> deductions = (ListView<?>) dialog.lookup("#deductions");

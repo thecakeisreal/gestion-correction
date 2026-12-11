@@ -7,11 +7,12 @@
      @author AI -->
 <VBox spacing="8" xmlns:fx="http://javafx.com/fxml/1" fx:controller="ca.gestioncorrection.ui.GradingController">
     <padding><Insets top="12" bottom="12"/></padding>
-    <HBox spacing="8">
+    <HBox alignment="CENTER_LEFT" spacing="8">
         <Label text="Copie à corriger :" styleClass="section-title"/>
         <ComboBox fx:id="gradingCopy" promptText="Sélectionnez une copie" prefWidth="450"/>
         <Button fx:id="previousCopyButton" text="Précédente" onAction="#previousCopy"/>
         <Button fx:id="nextCopyButton" text="Suivante" onAction="#nextCopy"/>
+        <Button fx:id="manageDeductionsButton" text="Gérer les déductions" onAction="#manageDeductions"/>
         <Label fx:id="copyTotal" text="Note totale : —" styleClass="section-title"
                wrapText="true" HBox.hgrow="ALWAYS"/>
     </HBox>
@@ -60,7 +61,4 @@
             <Button fx:id="overrideDeductionButton" text="Personnaliser la perte" onAction="#overrideDeduction"/>
         </FlowPane>
     </VBox>
-    <FlowPane hgap="6" vgap="6">
-        <Button fx:id="manageDeductionsButton" text="Gérer les déductions" onAction="#manageDeductions"/>
-    </FlowPane>
 </VBox>
