@@ -14,6 +14,8 @@ import javafx.scene.control.ListView;
 import javafx.scene.control.Label;
 import javafx.scene.control.TextField;
 import javafx.scene.control.Tooltip;
+import javafx.scene.input.Clipboard;
+import javafx.scene.input.ClipboardContent;
 import javafx.scene.input.MouseButton;
 import javafx.scene.input.MouseEvent;
 import javafx.scene.layout.FlowPane;
@@ -49,6 +51,7 @@ public class GradingController extends ViewSupport {
     @FXML private Button deleteCommentButton;
     @FXML private Button toggleCommentButton;
     @FXML private Button overrideCommentButton;
+    @FXML private Button copyCommentButton;
     @FXML private Button addDeductionButton;
     @FXML private Button editDeductionButton;
     @FXML private Button deleteDeductionButton;
@@ -109,6 +112,7 @@ public class GradingController extends ViewSupport {
         deleteCommentButton.disableProperty().bind(noEvaluation.or(noCopy).or(noCriterion).or(noComment));
         toggleCommentButton.disableProperty().bind(noEvaluation.or(noCopy).or(noCriterion).or(noComment));
         overrideCommentButton.disableProperty().bind(noEvaluation.or(noCopy).or(noCriterion).or(noComment).or(commentNotChosen));
+        copyCommentButton.disableProperty().bind(noEvaluation.or(noCopy).or(noCriterion).or(noComment));
         addDeductionButton.disableProperty().bind(noEvaluation.or(noCopy));
         editDeductionButton.disableProperty().bind(noEvaluation.or(noCopy).or(noDeduction));
         deleteDeductionButton.disableProperty().bind(noEvaluation.or(noCopy).or(noDeduction));
@@ -221,7 +225,7 @@ public class GradingController extends ViewSupport {
                         + "CASE WHEN EXISTS (SELECT 1 FROM note n WHERE n.copie_id=? "
                         + "AND n.cible='C:'||c.id) THEN 1 ELSE 0 END points_entered "
                         + "FROM critere c WHERE c.evaluation_id=? ORDER BY c.region,c.id",
-                row -> (number(row, "selected") == 0 ? "[ ] " : "[X] ")
+                row -> (number(row, "selected") == 0 ? "○ " : "✓ ")
                         + (text(row, "region").isBlank() ? "" : text(row, "region") + " — ")
                         + text(row, "nom") + "\nPoints : " + formatPoints(
                         ((Number) row.get("ponderation")).doubleValue())
@@ -246,11 +250,11 @@ public class GradingController extends ViewSupport {
                         + "WHERE ch.bloc_id=b.id AND ch.copie_id=?) THEN 1 ELSE 0 END selected "
                         + "FROM bloc b JOIN niveau n ON n.id=b.niveau_id WHERE b.critere_id=? "
                         + "ORDER BY n.minimum,b.id",
-                row -> text(row, "niveau") + " [" + formatPoints(((Number) row.get("minimum")).doubleValue())
-                        + " – " + formatPoints(((Number) row.get("maximum")).doubleValue()) + "]"
-                        + " — critère [" + formatPoints(((Number) row.get("minimum")).doubleValue() * weight / 100)
+                row -> text(row, "niveau") + " " + formatPoints(((Number) row.get("minimum")).doubleValue())
+                        + " – " + formatPoints(((Number) row.get("maximum")).doubleValue())
+                        + " — critère " + formatPoints(((Number) row.get("minimum")).doubleValue() * weight / 100)
                         + " – " + formatPoints(((Number) row.get("maximum")).doubleValue() * weight / 100)
-                        + "] : " + text(row, "texte"), copy.id(), criterion.id());
+                        + " : " + text(row, "texte"), copy.id(), criterion.id());
         List<Map<String, Object>> score = db.query("SELECT points FROM note WHERE copie_id=? AND cible=?",
                 copy.id(), "C:" + criterion.id());
         refreshing = true;
@@ -274,7 +278,7 @@ public class GradingController extends ViewSupport {
         }
         setRows(comments, rows(
                 "SELECT c.*,cc.copie_id selected,cc.perte_override FROM commentaire c LEFT JOIN commentaire_choisi cc ON cc.commentaire_id=c.id AND cc.copie_id=? WHERE c.critere_id=? ORDER BY c.id",
-                row -> (row.get("selected") == null ? "[ ] " : "[X] ")
+                row -> (row.get("selected") == null ? "○ " : "✓ ")
                         + formatLoss(row.get("perte_override") == null
                                 ? row.get("perte") : row.get("perte_override"))
                         + " " + text(row, "texte"),
@@ -287,7 +291,7 @@ public class GradingController extends ViewSupport {
                 "SELECT d.*,dc.copie_id selected,dc.perte_override FROM deduction d "
                         + "LEFT JOIN deduction_choisie dc ON dc.deduction_id=d.id AND dc.copie_id=? "
                         + "WHERE d.evaluation_id=? ORDER BY d.id",
-                row -> (row.get("selected") == null ? "[ ] " : "[X] ")
+                row -> (row.get("selected") == null ? "○ " : "✓ ")
                         + formatLoss(row.get("perte_override") == null
                                 ? row.get("perte") : row.get("perte_override"))
                         + " " + text(row, "texte"),
@@ -332,6 +336,8 @@ public class GradingController extends ViewSupport {
     }
     /** Ouvre la saisie d'une perte propre à cette copie. */
     @FXML private void overrideComment() { safe(this::customizeCommentLoss); }
+    /** Copie le texte du commentaire sélectionné avec la perte qui s'applique à cette copie. */
+    @FXML private void copyComment() { safe(this::copySelectedComment); }
     /** Crée un commentaire réutilisable dans la catégorie distincte des déductions. */
     @FXML private void addDeduction() { safe(this::createDeduction); }
     /** Modifie un modèle de déduction partagé par l'évaluation. */
@@ -518,6 +524,19 @@ public class GradingController extends ViewSupport {
         loadComments();
     }
 
+    /** Copie le libellé de perte et le texte du commentaire sélectionné. */
+    private void copySelectedComment() {
+        Row comment = comments.getSelectionModel().getSelectedItem();
+        id(comment, "Sélectionnez un commentaire.");
+        Object loss = comment.data().get("perte_override") == null
+                ? comment.data().get("perte") : comment.data().get("perte_override");
+        ClipboardContent content = new ClipboardContent();
+        content.putString(formatLoss(loss) + " " + text(comment.data(), "texte"));
+        if (!Clipboard.getSystemClipboard().setContent(content)) {
+            throw new IllegalStateException("Impossible de copier le commentaire dans le presse-papiers.");
+        }
+    }
+
     /** Crée un commentaire de déduction réutilisable dans l'évaluation courante. */
     private void createDeduction() throws Exception {
         long evaluation = main.evaluationId();
@@ -645,6 +664,7 @@ public class GradingController extends ViewSupport {
             refreshing = false;
         }
         loadCopyTotal(copy, main.evaluationId());
+        main.refreshCopyStatus();
     }
 
     /** Convertit le pourcentage rapide choisi en points selon la pondération du critère. */

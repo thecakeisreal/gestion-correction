@@ -10,7 +10,7 @@ import javafx.scene.control.Button;
 import javafx.scene.control.ChoiceDialog;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListView;
-import javafx.scene.control.Tooltip;
+import javafx.scene.control.MenuItem;
 import javafx.stage.Stage;
 
 import java.nio.file.Path;
@@ -28,17 +28,17 @@ import java.util.Set;
 public class CopiesController extends ViewSupport {
     @FXML private ListView<Row> copies;
     @FXML private Button scanButton;
-    @FXML private Button addCopyButton;
-    @FXML private Button editStudentButton;
-    @FXML private Button deleteCopyButton;
-    @FXML private Button deleteAllCopiesButton;
-    @FXML private Button anonymiseButton;
-    @FXML private Button deanonymiseButton;
-    @FXML private Button anonymiseAllButton;
-    @FXML private Button deanonymiseAllButton;
-    @FXML private Button flattenButton;
-    @FXML private Button exportCopyButton;
-    @FXML private Button exportAllButton;
+    @FXML private MenuItem addCopyButton;
+    @FXML private MenuItem editStudentButton;
+    @FXML private MenuItem deleteCopyButton;
+    @FXML private MenuItem deleteAllCopiesButton;
+    @FXML private MenuItem anonymiseButton;
+    @FXML private MenuItem deanonymiseButton;
+    @FXML private MenuItem anonymiseAllButton;
+    @FXML private MenuItem deanonymiseAllButton;
+    @FXML private MenuItem flattenButton;
+    @FXML private MenuItem exportCopyButton;
+    @FXML private MenuItem exportAllButton;
     @FXML private Label sourceHint;
     @FXML private Label exportHint;
     private CopyFileService files;
@@ -51,6 +51,7 @@ public class CopiesController extends ViewSupport {
     void configure(MainController main, Database db, Stage stage) {
         super.configure(main, db, stage);
         files = new CopyFileService(db);
+        wrapRows(copies, row -> false, row -> false, row -> number(row.data(), "corrected") != 0);
         BooleanBinding noEvaluation = main.evaluationProperty().isNull();
         BooleanBinding noSource = Bindings.createBooleanBinding(
                 () -> main.currentEvaluation() == null || text(main.currentEvaluation().data(), "copies").isBlank(),
@@ -89,10 +90,6 @@ public class CopiesController extends ViewSupport {
         exportAllButton.disableProperty().bind(noExportPath.or(invalidBatch));
         exportHint.visibleProperty().bind(exportCopyButton.disableProperty().or(exportAllButton.disableProperty()));
         exportHint.managedProperty().bind(exportHint.visibleProperty());
-        exportCopyButton.setTooltip(new Tooltip(
-                "Configurer le dossier d'export. Si le nom ou le prénom manque, le nom du dossier de copie sera utilisé."));
-        exportAllButton.setTooltip(new Tooltip(
-                "Configurer le dossier d'export. Les copies sans association complète utiliseront le nom de leur dossier."));
         sourceHint.visibleProperty().bind(noSource);
         sourceHint.managedProperty().bind(sourceHint.visibleProperty());
         copies.getSelectionModel().selectedItemProperty().addListener((observable, oldValue, newValue) -> {
@@ -121,12 +118,18 @@ public class CopiesController extends ViewSupport {
             copies.getItems().clear();
             return;
         }
-        setRows(copies, rows("SELECT * FROM copie WHERE evaluation_id=? ORDER BY nom,prenom,dossier", row ->
+        setRows(copies, rows("SELECT cp.*, CASE WHEN EXISTS (SELECT 1 FROM critere c "
+                        + "WHERE c.evaluation_id=cp.evaluation_id) AND NOT EXISTS "
+                        + "(SELECT 1 FROM critere c WHERE c.evaluation_id=cp.evaluation_id "
+                        + "AND NOT EXISTS (SELECT 1 FROM note n WHERE n.copie_id=cp.id "
+                        + "AND n.cible='C:'||c.id)) THEN 1 ELSE 0 END corrected "
+                        + "FROM copie cp WHERE cp.evaluation_id=? ORDER BY cp.nom,cp.prenom,cp.dossier", row ->
                 text(row, "dossier")
                         + (text(row, "nom").isBlank() ? ""
                         : " — " + text(row, "nom") + ", " + text(row, "prenom")
                                 + (text(row, "da").isBlank() ? "" : " (" + text(row, "da") + ")"))
-                        + (number(row, "anonyme") == 1 ? " [anonyme]" : ""), main.evaluationId()));
+                        + (number(row, "anonyme") == 1 ? " — anonyme" : "")
+                        + (number(row, "corrected") == 1 ? "\n✓ Corrigée" : "\nÀ corriger"), main.evaluationId()));
     }
 
     /** Résout et valide le dossier de copies configuré pour l'évaluation. */

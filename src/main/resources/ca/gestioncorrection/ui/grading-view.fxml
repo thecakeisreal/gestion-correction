@@ -37,7 +37,7 @@
             <ListView fx:id="gradingBlocks" VBox.vgrow="ALWAYS"><placeholder><Label text="Aucun élément"/></placeholder></ListView>
         </VBox>
         <VBox spacing="6" minWidth="200" HBox.hgrow="ALWAYS" styleClass="content-card">
-            <Label text="Commentaires du critère — [X] : sélectionné" styleClass="section-title" wrapText="true"/>
+            <Label text="Commentaires du critère — ✓ : sélectionné" styleClass="section-title" wrapText="true"/>
             <ListView fx:id="comments" VBox.vgrow="ALWAYS"><placeholder><Label text="Aucun élément"/></placeholder></ListView>
             <FlowPane hgap="6" vgap="6">
                 <Button fx:id="addCommentButton" text="Créer" onAction="#addComment"/>
@@ -45,6 +45,7 @@
                 <Button fx:id="deleteCommentButton" text="Supprimer le modèle" onAction="#deleteComment"/>
                 <Button fx:id="toggleCommentButton" text="Activer / retirer" onAction="#toggleComment"/>
                 <Button fx:id="overrideCommentButton" text="Personnaliser la perte" onAction="#overrideComment"/>
+                <Button fx:id="copyCommentButton" text="Copier texte et perte" onAction="#copyComment"/>
             </FlowPane>
         </VBox>
     </HBox>

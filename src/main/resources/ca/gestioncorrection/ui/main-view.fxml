@@ -17,17 +17,34 @@
                 </ImageView>
                 <Label text="Organisation : session → cours → évaluation" styleClass="app-title"/>
             </HBox>
+            <MenuBar>
+                <menus>
+                    <Menu text="Session">
+                        <items>
+                            <MenuItem fx:id="addSessionButton" id="addSessionButton" text="Ajouter une session" onAction="#addSession"/>
+                            <MenuItem fx:id="editSessionButton" id="editSessionButton" text="Modifier la session" onAction="#editSession"/>
+                        </items>
+                    </Menu>
+                    <Menu text="Cours">
+                        <items>
+                            <MenuItem fx:id="addCourseButton" id="addCourseButton" text="Ajouter un cours" onAction="#addCourse"/>
+                            <MenuItem fx:id="editCourseButton" id="editCourseButton" text="Modifier le cours" onAction="#editCourse"/>
+                        </items>
+                    </Menu>
+                    <Menu text="Évaluation">
+                        <items>
+                            <MenuItem fx:id="addEvaluationButton" id="addEvaluationButton" text="Ajouter une évaluation" onAction="#addEvaluation"/>
+                            <MenuItem fx:id="editEvaluationButton" id="editEvaluationButton" text="Modifier l'évaluation" onAction="#editEvaluation"/>
+                            <SeparatorMenuItem/>
+                            <MenuItem fx:id="editPathsButton" id="editPathsButton" text="Dossiers" onAction="#editPaths"/>
+                        </items>
+                    </Menu>
+                </menus>
+            </MenuBar>
             <FlowPane hgap="6" vgap="6">
                 <ComboBox fx:id="sessions" promptText="Session" prefWidth="160"/>
-                <Button fx:id="addSessionButton" text="Ajouter une session" onAction="#addSession"/>
-                <Button fx:id="editSessionButton" text="Modifier la session" onAction="#editSession"/>
                 <ComboBox fx:id="courses" promptText="Cours" prefWidth="160"/>
-                <Button fx:id="addCourseButton" text="Ajouter un cours" onAction="#addCourse"/>
-                <Button fx:id="editCourseButton" text="Modifier le cours" onAction="#editCourse"/>
                 <ComboBox fx:id="evaluations" promptText="Évaluation" prefWidth="180"/>
-                <Button fx:id="addEvaluationButton" text="Ajouter une évaluation" onAction="#addEvaluation"/>
-                <Button fx:id="editEvaluationButton" text="Modifier l'évaluation" onAction="#editEvaluation"/>
-                <Button fx:id="editPathsButton" text="Dossiers" onAction="#editPaths"/>
             </FlowPane>
         </VBox>
     </top>

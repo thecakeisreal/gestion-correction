@@ -93,8 +93,8 @@ public class GridController extends ViewSupport {
                         + text(row, "nom") + "\nIndicateurs : " + text(row, "indicateur")
                         + "\nPondération : " + formatNumber(row.get("ponderation")), evaluation));
         setRows(levels, rows("SELECT * FROM niveau WHERE evaluation_id=? ORDER BY minimum,id",
-                row -> text(row, "nom") + " [" + formatNumber(row.get("minimum")) + " – "
-                        + formatNumber(row.get("maximum")) + "]", evaluation));
+                row -> text(row, "nom") + " — " + formatNumber(row.get("minimum")) + " – "
+                        + formatNumber(row.get("maximum")), evaluation));
     }
 
     /** Charge tous les blocs du critère sélectionné et indique leur niveau. */

@@ -64,8 +64,15 @@ abstract class ViewSupport {
     /** Configure une liste avec des états visuels pour les lignes choisies et incomplètes. */
     protected static void wrapRows(ListView<Row> list, Predicate<Row> highlighted,
                                    Predicate<Row> pointsMissing) {
+        wrapRows(list, highlighted, pointsMissing, row -> false);
+    }
+
+    /** Configure une liste avec des états visuels pour les lignes choisies, incomplètes ou corrigées. */
+    protected static void wrapRows(ListView<Row> list, Predicate<Row> highlighted,
+                                   Predicate<Row> pointsMissing, Predicate<Row> corrected) {
         PseudoClass highlightedState = PseudoClass.getPseudoClass("chosen");
         PseudoClass pointsMissingState = PseudoClass.getPseudoClass("points-missing");
+        PseudoClass correctedState = PseudoClass.getPseudoClass("corrected");
         list.setCellFactory(view -> new ListCell<>() {
             private final Label content = new Label();
 
@@ -88,6 +95,7 @@ abstract class ViewSupport {
                 }
                 pseudoClassStateChanged(highlightedState, !empty && row != null && highlighted.test(row));
                 pseudoClassStateChanged(pointsMissingState, !empty && row != null && pointsMissing.test(row));
+                pseudoClassStateChanged(correctedState, !empty && row != null && corrected.test(row));
             }
         });
     }

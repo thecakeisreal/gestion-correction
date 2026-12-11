@@ -21,12 +21,13 @@ public class MainController extends ViewSupport {
     @FXML private ComboBox<Row> courses;
     @FXML private ComboBox<Row> evaluations;
     @FXML private Label status;
-    @FXML private Button addCourseButton;
-    @FXML private Button addEvaluationButton;
-    @FXML private Button editSessionButton;
-    @FXML private Button editCourseButton;
-    @FXML private Button editEvaluationButton;
-    @FXML private Button editPathsButton;
+    @FXML private MenuItem addSessionButton;
+    @FXML private MenuItem addCourseButton;
+    @FXML private MenuItem addEvaluationButton;
+    @FXML private MenuItem editSessionButton;
+    @FXML private MenuItem editCourseButton;
+    @FXML private MenuItem editEvaluationButton;
+    @FXML private MenuItem editPathsButton;
     @FXML private GridController gridViewController;
     @FXML private CopiesController copiesViewController;
     @FXML private GradingController gradingViewController;
@@ -121,6 +122,18 @@ public class MainController extends ViewSupport {
     /** Recharge la correction après une modification de la grille. */
     void refreshGrading() throws Exception {
         gradingViewController.refresh();
+    }
+
+    /** Met à jour l'indicateur de correction sans interrompre la saisie en cours. */
+    void refreshCopyStatus() throws Exception {
+        loading = true;
+        try {
+            copiesViewController.refreshList();
+            gradingViewController.refreshCopies();
+            updateStatus();
+        } finally {
+            loading = false;
+        }
     }
 
     /** Recharge les onglets en évitant les réactions aux sélections transitoires. */

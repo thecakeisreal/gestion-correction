@@ -9,21 +9,34 @@
     <padding><Insets top="12" bottom="12"/></padding>
     <VBox spacing="6" minWidth="200" HBox.hgrow="ALWAYS" styleClass="content-card">
         <Label text="Copies — sélectionnez une copie pour la correction" styleClass="section-title" wrapText="true"/>
+        <MenuBar>
+            <menus>
+                <Menu text="Copie sélectionnée">
+                    <items>
+                        <MenuItem fx:id="addCopyButton" id="addCopyButton" text="Ajouter une copie vide" onAction="#addCopy"/>
+                        <MenuItem fx:id="editStudentButton" id="editStudentButton" text="Associer nom et prénom" onAction="#editStudent"/>
+                        <SeparatorMenuItem/>
+                        <MenuItem fx:id="deleteCopyButton" id="deleteCopyButton" text="Supprimer la copie" onAction="#deleteCopy"/>
+                        <MenuItem fx:id="anonymiseButton" id="anonymiseButton" text="Anonymiser" onAction="#anonymise"/>
+                        <MenuItem fx:id="deanonymiseButton" id="deanonymiseButton" text="Désanonymiser" onAction="#deanonymise"/>
+                        <SeparatorMenuItem/>
+                        <MenuItem fx:id="exportCopyButton" id="exportCopyButton" text="Exporter cette copie" onAction="#exportCopy"/>
+                    </items>
+                </Menu>
+                <Menu text="Toutes les copies">
+                    <items>
+                        <MenuItem fx:id="deleteAllCopiesButton" id="deleteAllCopiesButton" text="Supprimer toutes les copies" onAction="#deleteAllCopies"/>
+                        <MenuItem fx:id="anonymiseAllButton" id="anonymiseAllButton" text="Tout anonymiser" onAction="#anonymiseAll"/>
+                        <MenuItem fx:id="deanonymiseAllButton" id="deanonymiseAllButton" text="Tout désanonymiser" onAction="#deanonymiseAll"/>
+                        <MenuItem fx:id="flattenButton" id="flattenButton" text="Aperçu et aplatir toutes les copies" onAction="#flatten"/>
+                        <SeparatorMenuItem/>
+                        <MenuItem fx:id="exportAllButton" id="exportAllButton" text="Exporter toutes les copies" onAction="#exportAll"/>
+                    </items>
+                </Menu>
+            </menus>
+        </MenuBar>
         <ListView fx:id="copies" VBox.vgrow="ALWAYS"><placeholder><Label text="Aucun élément"/></placeholder></ListView>
-        <FlowPane hgap="6" vgap="6">
-            <Button fx:id="scanButton" text="Importer les dossiers" onAction="#scan"/>
-            <Button fx:id="addCopyButton" text="Ajouter une copie vide" onAction="#addCopy"/>
-            <Button fx:id="editStudentButton" text="Associer nom et prénom" onAction="#editStudent"/>
-            <Button fx:id="deleteCopyButton" text="Supprimer la copie" onAction="#deleteCopy"/>
-            <Button fx:id="deleteAllCopiesButton" text="Supprimer toutes les copies" onAction="#deleteAllCopies"/>
-            <Button fx:id="anonymiseButton" text="Anonymiser" onAction="#anonymise"/>
-            <Button fx:id="deanonymiseButton" text="Désanonymiser" onAction="#deanonymise"/>
-            <Button fx:id="anonymiseAllButton" text="Tout anonymiser" onAction="#anonymiseAll"/>
-            <Button fx:id="deanonymiseAllButton" text="Tout désanonymiser" onAction="#deanonymiseAll"/>
-            <Button fx:id="flattenButton" text="Aperçu et aplatir toutes les copies" onAction="#flatten"/>
-            <Button fx:id="exportCopyButton" text="Exporter cette copie" onAction="#exportCopy"/>
-            <Button fx:id="exportAllButton" text="Exporter toutes les copies" onAction="#exportAll"/>
-        </FlowPane>
+        <Button fx:id="scanButton" text="Importer les dossiers" onAction="#scan"/>
         <Label fx:id="exportHint" styleClass="validation-hint" wrapText="true"
                text="Pour exporter, configurez le dossier. Les copies sans association complète utiliseront le nom de leur dossier."/>
         <Label fx:id="sourceHint" styleClass="validation-hint" wrapText="true"

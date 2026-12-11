@@ -112,6 +112,16 @@
     -fx-text-fill: #4b3500;
 }
 
+.list-cell:filled:corrected {
+    -fx-background-color: #e1f3e5;
+    -fx-text-fill: #20532d;
+}
+
+.list-cell:filled:selected:corrected {
+    -fx-background-color: #b9dfc1;
+    -fx-text-fill: #163f20;
+}
+
 /** Onglets de navigation entre grille, copies et correction. */
 .tab-pane > .tab-header-area > .tab-header-background {
     -fx-background-color: transparent;

@@ -6,4 +6,4 @@ Reconnait les fichiers aussi dans le format « Prénom Nom (numéro de DA) », a
 
 Tester que l'exportation fonctionne après avoir remplit la grille
 
-Indiquer, avec une couleur différente lorsque les points n'ont pas été saisi pour un critère. Une modication du champ (même pour entrer 0), correspond comme uen validation des points.
+Indiquer, avec une couleur différente lorsque les points n'ont pas été saisi pour un critère. Une modication du champ (même pour entrer 0), correspond comme uen validation des points..
