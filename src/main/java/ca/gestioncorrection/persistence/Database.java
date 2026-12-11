@@ -40,8 +40,9 @@ public final class Database implements AutoCloseable {
             s.executeUpdate("CREATE TABLE IF NOT EXISTS evaluation (id INTEGER PRIMARY KEY, cours_id INTEGER NOT NULL REFERENCES cours(id), nom TEXT NOT NULL, copies TEXT NOT NULL DEFAULT '', exports TEXT NOT NULL DEFAULT '')");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS application_state (id INTEGER PRIMARY KEY CHECK(id=1), last_evaluation_id INTEGER NOT NULL REFERENCES evaluation(id))");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS grille_lock (evaluation_id INTEGER PRIMARY KEY REFERENCES evaluation(id), locked INTEGER NOT NULL DEFAULT 0 CHECK(locked IN (0,1)))");
-            s.executeUpdate("CREATE TABLE IF NOT EXISTS copie (id INTEGER PRIMARY KEY, evaluation_id INTEGER NOT NULL REFERENCES evaluation(id), dossier TEXT NOT NULL, original TEXT NOT NULL, nom TEXT NOT NULL DEFAULT '', prenom TEXT NOT NULL DEFAULT '', da TEXT NOT NULL DEFAULT '', anonyme INTEGER NOT NULL DEFAULT 0, UNIQUE(evaluation_id,dossier), UNIQUE(evaluation_id,original))");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS copie (id INTEGER PRIMARY KEY, evaluation_id INTEGER NOT NULL REFERENCES evaluation(id), dossier TEXT NOT NULL, original TEXT NOT NULL, nom TEXT NOT NULL DEFAULT '', prenom TEXT NOT NULL DEFAULT '', da TEXT NOT NULL DEFAULT '', anonyme INTEGER NOT NULL DEFAULT 0, plagiat INTEGER NOT NULL DEFAULT 0 CHECK(plagiat IN (0,1)), UNIQUE(evaluation_id,dossier), UNIQUE(evaluation_id,original))");
             migrateStudentNumber();
+            migratePlagiarismFlag();
             s.executeUpdate("CREATE UNIQUE INDEX IF NOT EXISTS copie_anonyme_dossier_unique ON copie(dossier) WHERE anonyme=1");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS copie_fichier_anonyme (copie_id INTEGER NOT NULL REFERENCES copie(id) ON DELETE CASCADE, chemin_original TEXT NOT NULL, chemin_anonyme TEXT NOT NULL, PRIMARY KEY(copie_id,chemin_original), UNIQUE(copie_id,chemin_anonyme))");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS niveau (id INTEGER PRIMARY KEY, evaluation_id INTEGER NOT NULL REFERENCES evaluation(id), nom TEXT NOT NULL, minimum REAL NOT NULL, maximum REAL NOT NULL)");
@@ -113,6 +114,20 @@ public final class Database implements AutoCloseable {
         }
         try (Statement statement = connection.createStatement()) {
             statement.executeUpdate("ALTER TABLE copie ADD COLUMN da TEXT NOT NULL DEFAULT ''");
+        }
+    }
+
+    /** Ajoute le signalement de plagiat sans modifier les corrections existantes. */
+    private void migratePlagiarismFlag() throws SQLException {
+        try (Statement statement = connection.createStatement();
+             ResultSet columns = statement.executeQuery("PRAGMA table_info(copie)")) {
+            while (columns.next()) {
+                if ("plagiat".equals(columns.getString("name"))) return;
+            }
+        }
+        try (Statement statement = connection.createStatement()) {
+            statement.executeUpdate("ALTER TABLE copie ADD COLUMN plagiat INTEGER NOT NULL DEFAULT 0 "
+                    + "CHECK(plagiat IN (0,1))");
         }
     }
 

@@ -87,6 +87,31 @@ class WorkflowTest {
         }
     }
 
+    /** Migre les anciennes copies sans les signaler ni perdre leurs notes. */
+    @Test void migratesMissingPlagiarismFlag() throws Exception {
+        Path databaseFile = temp.resolve("legacy-plagiarism.db");
+        long copy;
+        try (Database database = new Database(databaseFile, TEST_KEY)) {
+            long evaluation = evaluation(database, temp, temp);
+            copy = database.insert("INSERT INTO copie(evaluation_id,dossier,original) VALUES(?,?,?)",
+                    evaluation, "copie", "copie");
+            database.insert("INSERT INTO note(copie_id,cible,points) VALUES(?,?,?)", copy, "C:1", 7);
+            database.execute("ALTER TABLE copie DROP COLUMN plagiat");
+        }
+        try (Database database = new Database(databaseFile, TEST_KEY)) {
+            assertEquals(0, ((Number) database.query("SELECT plagiat FROM copie WHERE id=?", copy)
+                    .get(0).get("plagiat")).intValue());
+            assertEquals(7, ((Number) database.query("SELECT points FROM note WHERE copie_id=?", copy)
+                    .get(0).get("points")).intValue());
+            database.execute("UPDATE copie SET plagiat=1 WHERE id=?", copy);
+            assertThrows(SQLException.class, () -> database.execute("UPDATE copie SET plagiat=2 WHERE id=?", copy));
+        }
+        try (Database database = new Database(databaseFile, TEST_KEY)) {
+            assertEquals(1, ((Number) database.query("SELECT plagiat FROM copie WHERE id=?", copy)
+                    .get(0).get("plagiat")).intValue());
+        }
+    }
+
     /** Migre les anciennes déductions numériques vers des commentaires sélectionnés par copie. */
     @Test void migratesLegacyDeductionsToReusableComments() throws Exception {
         Path databaseFile = temp.resolve("legacy-deduction.db");
@@ -456,6 +481,27 @@ class WorkflowTest {
                 assertEquals("9 / 25", document.getTables().get(0).getRow(1).getCell(2).getText());
                 assertTrue(document.getParagraphs().stream().map(p -> p.getText())
                         .anyMatch(line -> line.equals("Note totale : 5 points")));
+            }
+            db.execute("UPDATE copie SET plagiat=1 WHERE id=?", copy);
+            assertEquals(file, new DocxExporter(db).export(evaluation, student));
+            try (XWPFDocument document = new XWPFDocument(Files.newInputStream(file))) {
+                assertTrue(document.getTables().isEmpty());
+                assertEquals(List.of("Plagiat", "Note totale : 0 points"),
+                        document.getParagraphs().stream().map(p -> p.getText()).toList());
+            }
+            assertEquals(9, ((Number) db.query("SELECT points FROM note WHERE copie_id=? AND cible=?",
+                    copy, "C:" + c).get(0).get("points")).intValue());
+            assertEquals(2, db.query("SELECT * FROM choix WHERE copie_id=?", copy).size());
+            assertEquals(1, db.query("SELECT * FROM commentaire_choisi WHERE copie_id=?", copy).size());
+            assertEquals(2, db.query("SELECT * FROM deduction_choisie WHERE copie_id=?", copy).size());
+            db.execute("UPDATE copie SET plagiat=0 WHERE id=?", copy);
+            assertEquals(file, new DocxExporter(db).export(evaluation, student));
+            try (XWPFDocument document = new XWPFDocument(Files.newInputStream(file))) {
+                assertEquals("9 / 25", document.getTables().get(0).getRow(1).getCell(2).getText());
+                assertTrue(document.getParagraphs().stream().map(p -> p.getText())
+                        .anyMatch(line -> line.equals("Note totale : 5 points")));
+                assertTrue(document.getTables().get(0).getRow(1).getCell(5).getText()
+                        .contains("(-3) Justification absente"));
             }
             long unassociatedCopyId = db.insert(
                     "INSERT INTO copie(evaluation_id,dossier,original,nom,prenom) VALUES(?,?,?,?,?)",

@@ -33,6 +33,10 @@ Application de correction en français pour organiser les évaluations, anonymis
 
 La base est chiffrée, mais `.env` contient la clé en clair : protégez ce fichier et sauvegardez la clé séparément. Les copies et exports ne sont pas chiffrés. Une ancienne base est conservée **en clair** comme sauvegarde lors du premier lancement ; protégez-la également. Si l'initialisation est interrompue, vérifiez les bases et les sauvegardes avant de supprimer le fichier `correction-encrypted.migration` dans `~/.gestion-correction` pour réessayer.
 
+## Plagiat
+
+Dans l'onglet de correction, cochez « Copie plagiée » pour attribuer zéro à la copie. Le document exporté ne contient alors que la mention de plagiat et la note zéro. Les notes, commentaires et autres données de correction restent enregistrés; décochez la case pour les réutiliser et retrouver la note calculée.
+
 ## Signaler un problème
 
 Utilisez les [issues GitHub](https://github.com/thecakeisreal/gestion-correction/issues) pour signaler un bogue ou demander une fonctionnalité. N'y publiez ni clé, ni données d'étudiants, ni autre information sensible.

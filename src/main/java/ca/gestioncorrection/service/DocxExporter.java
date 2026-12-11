@@ -71,8 +71,8 @@ public final class DocxExporter {
     }
 
     /**
-     * Écrit la grille complète, les choix, les points manuels et les commentaires dans le dossier
-     * d'export de l'évaluation, en remplaçant le document de destination s'il existe déjà.
+     * Écrit la grille complète ou, en cas de plagiat, uniquement le signalement et la note zéro,
+     * en remplaçant le document de destination s'il existe déjà.
      * @param evaluation ligne SQLite de l'évaluation, incluant son dossier d'export
      * @param copy ligne SQLite de la copie, incluant son nom et son prénom
      * @return chemin du document créé
@@ -83,39 +83,20 @@ public final class DocxExporter {
         Path target = targetDir.resolve(filename(copy));
         long evalId = ((Number) evaluation.get("id")).longValue();
         long copyId = ((Number) copy.get("id")).longValue();
+        List<Map<String, Object>> savedCopies = db.query(
+                "SELECT plagiat FROM copie WHERE id=? AND evaluation_id=?", copyId, evalId);
+        if (savedCopies.isEmpty()) throw new IllegalArgumentException("La copie de cette évaluation est introuvable.");
+        boolean plagiarism = ((Number) savedCopies.get(0).get("plagiat")).intValue() != 0;
         Path temp = Files.createTempFile(targetDir, ".grille-", ".tmp");
         try {
             try (XWPFDocument doc = new XWPFDocument()) {
                 setLandscape(doc);
-                line(doc, "Grille de correction — " + evaluation.get("nom"), true);
-                List<Map<String, Object>> courses = db.query(
-                        "SELECT nom FROM cours WHERE id=?", evaluation.get("cours_id"));
-                if (courses.isEmpty()) {
-                    throw new IllegalArgumentException("Le cours associé à cette évaluation est introuvable.");
+                if (plagiarism) {
+                    line(doc, "Plagiat", true);
+                    line(doc, "Note totale : 0 points", true);
+                } else {
+                    writeGradedDocument(doc, evaluation, evalId, copyId);
                 }
-                line(doc, "Cours : " + text(courses.get(0), "nom"), false);
-                List<Map<String, Object>> criteria = db.query("SELECT * FROM critere WHERE evaluation_id=? ORDER BY region, id", evalId);
-                List<Map<String, Object>> levels = db.query(
-                        "SELECT * FROM niveau WHERE evaluation_id=? ORDER BY minimum, id", evalId);
-                if (criteria.isEmpty()) line(doc, "Aucun critère défini.", false);
-                writeTable(doc, criteria, levels, copyId);
-                Map<String, Object> criterionTotal = db.query(
-                        "SELECT COALESCE(SUM(points),0) total FROM note WHERE copie_id=? "
-                                + "AND cible LIKE 'C:%'", copyId).get(0);
-                BigDecimal total = new BigDecimal(criterionTotal.get("total").toString());
-                List<String> deductions = new ArrayList<>();
-                for (Map<String, Object> deduction : db.query(
-                        "SELECT d.texte,d.perte,dc.perte_override FROM deduction_choisie dc "
-                                + "JOIN deduction d ON d.id=dc.deduction_id "
-                                + "WHERE dc.copie_id=? ORDER BY d.id", copyId)) {
-                    Object loss = deduction.get("perte_override") == null
-                            ? deduction.get("perte") : deduction.get("perte_override");
-                    BigDecimal amount = new BigDecimal(loss.toString());
-                    total = total.subtract(amount);
-                    deductions.add(formatLoss(amount) + " " + text(deduction, "texte"));
-                }
-                line(doc, "Déductions : " + (deductions.isEmpty() ? "0" : String.join("; ", deductions)), false);
-                line(doc, "Note totale : " + formatNumber(total) + " points", true);
                 try (OutputStream out = Files.newOutputStream(temp)) { doc.write(out); }
             }
             Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
@@ -123,6 +104,40 @@ public final class DocxExporter {
         } finally {
             Files.deleteIfExists(temp);
         }
+    }
+
+    /** Écrit la grille et la note calculée d'une copie sans signalement de plagiat. */
+    private void writeGradedDocument(XWPFDocument doc, Map<String, Object> evaluation,
+                                     long evalId, long copyId) throws Exception {
+        line(doc, "Grille de correction — " + evaluation.get("nom"), true);
+        List<Map<String, Object>> courses = db.query(
+                "SELECT nom FROM cours WHERE id=?", evaluation.get("cours_id"));
+        if (courses.isEmpty()) {
+            throw new IllegalArgumentException("Le cours associé à cette évaluation est introuvable.");
+        }
+        line(doc, "Cours : " + text(courses.get(0), "nom"), false);
+        List<Map<String, Object>> criteria = db.query("SELECT * FROM critere WHERE evaluation_id=? ORDER BY region, id", evalId);
+        List<Map<String, Object>> levels = db.query(
+                "SELECT * FROM niveau WHERE evaluation_id=? ORDER BY minimum, id", evalId);
+        if (criteria.isEmpty()) line(doc, "Aucun critère défini.", false);
+        writeTable(doc, criteria, levels, copyId);
+        Map<String, Object> criterionTotal = db.query(
+                "SELECT COALESCE(SUM(points),0) total FROM note WHERE copie_id=? "
+                        + "AND cible LIKE 'C:%'", copyId).get(0);
+        BigDecimal total = new BigDecimal(criterionTotal.get("total").toString());
+        List<String> deductions = new ArrayList<>();
+        for (Map<String, Object> deduction : db.query(
+                "SELECT d.texte,d.perte,dc.perte_override FROM deduction_choisie dc "
+                        + "JOIN deduction d ON d.id=dc.deduction_id "
+                        + "WHERE dc.copie_id=? ORDER BY d.id", copyId)) {
+            Object loss = deduction.get("perte_override") == null
+                    ? deduction.get("perte") : deduction.get("perte_override");
+            BigDecimal amount = new BigDecimal(loss.toString());
+            total = total.subtract(amount);
+            deductions.add(formatLoss(amount) + " " + text(deduction, "texte"));
+        }
+        line(doc, "Déductions : " + (deductions.isEmpty() ? "0" : String.join("; ", deductions)), false);
+        line(doc, "Note totale : " + formatNumber(total) + " points", true);
     }
 
     /** Écrit une ligne par critère, avec une colonne pour chaque niveau et une pour les commentaires. */

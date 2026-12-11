@@ -9,6 +9,7 @@ import javafx.fxml.FXMLLoader;
 import javafx.scene.Parent;
 import javafx.scene.Scene;
 import javafx.scene.control.Button;
+import javafx.scene.control.CheckBox;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.DialogPane;
 import javafx.scene.control.ButtonType;
@@ -24,6 +25,7 @@ import javafx.scene.input.Clipboard;
 import javafx.scene.input.MouseButton;
 import javafx.scene.input.MouseEvent;
 import javafx.scene.input.PickResult;
+import javafx.scene.layout.HBox;
 import javafx.scene.layout.GridPane;
 import javafx.scene.layout.VBox;
 import javafx.stage.Stage;
@@ -106,6 +108,7 @@ class FxmlWorkflowTest {
                     assertTrue(grid.lookup("#gridLockButton").isDisabled());
                     assertTrue(copies.lookup("#scanButton").isDisabled());
                     assertTrue(grading.lookup("#gradingCopy").isDisabled());
+                    assertTrue(grading.lookup("#plagiarismCheckBox").isDisabled());
                     assertFalse(menuItem(root, "addSessionButton").isDisable());
                     assertTrue(menuItem(root, "editSessionButton").isDisable());
                     assertTrue(menuItem(root, "editCourseButton").isDisable());
@@ -192,6 +195,8 @@ class FxmlWorkflowTest {
                     assertEquals(0, copySelector.getSelectionModel().getSelectedIndex());
                     javafx.scene.control.Label copyTotal =
                             (javafx.scene.control.Label) grading.lookup("#copyTotal");
+                    CheckBox plagiarism = (CheckBox) grading.lookup("#plagiarismCheckBox");
+                    assertFalse(plagiarism.isSelected());
                     assertEquals("Note totale : 0 points (0 %)", copyTotal.getText());
                     Button previousCopy = (Button) grading.lookup("#previousCopyButton");
                     Button nextCopy = (Button) grading.lookup("#nextCopyButton");
@@ -252,6 +257,7 @@ class FxmlWorkflowTest {
                     ListView<?> criteria = (ListView<?>) grading.lookup("#gradingCriteria");
                     criteria.getSelectionModel().select(0);
                     TextField criterionPoints = (TextField) grading.lookup("#criterionPoints");
+                    assertEquals(Pos.CENTER_LEFT, ((HBox) criterionPoints.getParent()).getAlignment());
                     assertEquals(0, ((Number) ((Row) criteria.getItems().get(0)).data()
                             .get("points_entered")).intValue());
                     root.applyCss();
@@ -336,6 +342,28 @@ class FxmlWorkflowTest {
                     clickRow(comments, 0);
                     assertFalse(grading.lookup("#overrideCommentButton").isDisabled());
                     assertEquals(1, database.query("SELECT * FROM commentaire_choisi WHERE copie_id=? AND commentaire_id=?", firstCopy, comment).size());
+                    plagiarism.fire();
+                    assertEquals(1, ((Number) database.query("SELECT plagiat FROM copie WHERE id=?", firstCopy)
+                            .get(0).get("plagiat")).intValue());
+                    assertEquals("Note totale : 0 points (plagiat)", copyTotal.getText());
+                    assertTrue(copyLabel(copyList, firstCopy).contains("Plagiat"));
+                    assertEquals(5.9, ((Number) database.query("SELECT points FROM note WHERE copie_id=? AND cible=?",
+                            firstCopy, "C:" + criterion).get(0).get("points")).doubleValue());
+                    criterionPoints.setText("6");
+                    assertEquals("Note totale : 0 points (plagiat)", copyTotal.getText());
+                    main.refreshAll();
+                    assertTrue(plagiarism.isSelected());
+                    nextCopy.fire();
+                    assertFalse(plagiarism.isSelected());
+                    previousCopy.fire();
+                    assertTrue(plagiarism.isSelected());
+                    assertEquals("Note totale : 0 points (plagiat)", copyTotal.getText());
+                    plagiarism.fire();
+                    assertEquals(0, ((Number) database.query("SELECT plagiat FROM copie WHERE id=?", firstCopy)
+                            .get(0).get("plagiat")).intValue());
+                    assertEquals("Note totale : 3 points (30 %)", copyTotal.getText());
+                    assertEquals(1, database.query("SELECT * FROM commentaire_choisi WHERE copie_id=? AND commentaire_id=?",
+                            firstCopy, comment).size());
                     assertTrue(comments.getItems().get(0).toString()
                             .contains("(-2) Commentaire\nsur deux lignes"));
                     assertNoSquareBrackets(criteria);

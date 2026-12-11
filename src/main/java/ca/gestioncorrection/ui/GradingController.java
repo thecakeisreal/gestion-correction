@@ -7,6 +7,7 @@ import javafx.fxml.FXML;
 import javafx.scene.Node;
 import javafx.scene.control.Button;
 import javafx.scene.control.ButtonType;
+import javafx.scene.control.CheckBox;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.Dialog;
 import javafx.scene.control.ListCell;
@@ -24,6 +25,7 @@ import javafx.stage.Stage;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.sql.SQLException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -46,6 +48,7 @@ public class GradingController extends ViewSupport {
     @FXML private FlowPane quickPoints;
     @FXML private Label criterionPointsHint;
     @FXML private Label copyTotal;
+    @FXML private CheckBox plagiarismCheckBox;
     @FXML private Button addCommentButton;
     @FXML private Button editCommentButton;
     @FXML private Button deleteCommentButton;
@@ -99,6 +102,7 @@ public class GradingController extends ViewSupport {
             return index < 0 || index >= gradingCopy.getItems().size() - 1;
         }, gradingCopy.getSelectionModel().selectedIndexProperty(), gradingCopy.getItems());
         gradingCopy.disableProperty().bind(noEvaluation.or(Bindings.isEmpty(gradingCopy.getItems())));
+        plagiarismCheckBox.disableProperty().bind(noEvaluation.or(noCopy));
         gradingCriteria.disableProperty().bind(noEvaluation.or(noCopy));
         gradingBlocks.disableProperty().bind(noEvaluation.or(noCopy).or(noCriterion));
         comments.disableProperty().bind(noEvaluation.or(noCopy).or(noCriterion));
@@ -199,6 +203,7 @@ public class GradingController extends ViewSupport {
         try {
             Row copy = main.selectedCopy();
             if (main.currentEvaluation() == null || copy == null) {
+                plagiarismCheckBox.setSelected(false);
                 gradingCriteria.getItems().clear();
                 gradingBlocks.getItems().clear();
                 comments.getItems().clear();
@@ -207,6 +212,7 @@ public class GradingController extends ViewSupport {
                 copyTotal.setText("Note totale : —");
                 return;
             }
+            plagiarismCheckBox.setSelected(number(copy.data(), "plagiat") != 0);
             long evaluation = main.evaluationId();
             loadCriteria(copy, evaluation);
             loadDeductions(copy, evaluation);
@@ -300,6 +306,10 @@ public class GradingController extends ViewSupport {
 
     /** Calcule la note nette et son pourcentage lorsque la grille n'est pas sur 100 points. */
     private void loadCopyTotal(Row copy, long evaluation) throws Exception {
+        if (number(copy.data(), "plagiat") != 0) {
+            copyTotal.setText("Note totale : 0 points (plagiat)");
+            return;
+        }
         BigDecimal score = new BigDecimal(db.query(
                 "SELECT COALESCE(SUM(points),0) total FROM note WHERE copie_id=? AND cible LIKE 'C:%'",
                 copy.id()).get(0).get("total").toString());
@@ -322,6 +332,25 @@ public class GradingController extends ViewSupport {
 
     private static String formatLoss(Object loss) {
         return "(" + new BigDecimal(loss.toString()).abs().negate().stripTrailingZeros().toPlainString() + ")";
+    }
+
+    /** Enregistre le signalement sans modifier les notes ou les choix de correction. */
+    @FXML private void changePlagiarism() {
+        safe(() -> {
+            Row copy = main.selectedCopy();
+            id(copy, "Sélectionnez une copie.");
+            try {
+                if (db.execute("UPDATE copie SET plagiat=? WHERE id=? AND evaluation_id=?",
+                        plagiarismCheckBox.isSelected() ? 1 : 0, copy.id(), main.evaluationId()) != 1) {
+                    throw new IllegalStateException("La copie sélectionnée est introuvable.");
+                }
+            } catch (SQLException | IllegalStateException exception) {
+                plagiarismCheckBox.setSelected(number(copy.data(), "plagiat") != 0);
+                throw exception;
+            }
+            main.refreshCopyStatus();
+            loadCopyTotal(main.selectedCopy(), main.evaluationId());
+        });
     }
 
     /** Crée un commentaire réutilisable pour le critère affiché. */

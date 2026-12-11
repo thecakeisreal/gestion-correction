@@ -51,7 +51,8 @@ public class CopiesController extends ViewSupport {
     void configure(MainController main, Database db, Stage stage) {
         super.configure(main, db, stage);
         files = new CopyFileService(db);
-        wrapRows(copies, row -> false, row -> false, row -> number(row.data(), "corrected") != 0);
+        wrapRows(copies, row -> false, row -> false,
+                row -> number(row.data(), "plagiat") == 0 && number(row.data(), "corrected") != 0);
         BooleanBinding noEvaluation = main.evaluationProperty().isNull();
         BooleanBinding noSource = Bindings.createBooleanBinding(
                 () -> main.currentEvaluation() == null || text(main.currentEvaluation().data(), "copies").isBlank(),
@@ -129,7 +130,8 @@ public class CopiesController extends ViewSupport {
                         : " — " + text(row, "nom") + ", " + text(row, "prenom")
                                 + (text(row, "da").isBlank() ? "" : " (" + text(row, "da") + ")"))
                         + (number(row, "anonyme") == 1 ? " — anonyme" : "")
-                        + (number(row, "corrected") == 1 ? "\n✓ Corrigée" : "\nÀ corriger"), main.evaluationId()));
+                        + (number(row, "plagiat") != 0 ? "\nPlagiat"
+                        : number(row, "corrected") == 1 ? "\n✓ Corrigée" : "\nÀ corriger"), main.evaluationId()));
     }
 
     /** Résout et valide le dossier de copies configuré pour l'évaluation. */

@@ -16,13 +16,14 @@
         <Label fx:id="copyTotal" text="Note totale : —" styleClass="section-title"
                wrapText="true" HBox.hgrow="ALWAYS"/>
     </HBox>
+    <CheckBox fx:id="plagiarismCheckBox" text="Copie plagiée" onAction="#changePlagiarism"/>
     <HBox spacing="10" VBox.vgrow="ALWAYS">
         <VBox spacing="6" minWidth="200" HBox.hgrow="ALWAYS" styleClass="content-card">
             <Label text="Critères de la copie sélectionnée — jaune : points non saisis"
                    styleClass="section-title" wrapText="true"/>
             <ListView fx:id="gradingCriteria" VBox.vgrow="ALWAYS"><placeholder><Label text="Aucun élément"/></placeholder></ListView>
             <VBox spacing="3">
-                <HBox spacing="6">
+                <HBox alignment="CENTER_LEFT" spacing="6">
                     <Label text="Points du critère :"/>
                     <TextField fx:id="criterionPoints" promptText="0" prefWidth="80"/>
                 </HBox>
