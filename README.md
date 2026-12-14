@@ -31,6 +31,15 @@ Application de correction en français pour organiser les évaluations, anonymis
 
    Sous Linux ou macOS, utilisez `bash gradlew run`.
 
+Pour créer et lancer le JAR avec ses dépendances, utilisez :
+
+```powershell
+.\gradlew.bat jar
+java -jar .\build\libs\gestion-correction-0.0.3\gestion-correction-0.0.3.jar
+```
+
+Le JAR, son dossier `lib` de dépendances et un modèle `.env` sont placés dans `build\libs\gestion-correction-0.0.3`. Remplissez `DB_KEY` dans ce fichier avec une clé de 64 caractères hexadécimaux avant le premier lancement.
+
 La base est chiffrée, mais `.env` contient la clé en clair : protégez ce fichier et sauvegardez la clé séparément. Les copies et exports ne sont pas chiffrés. Une ancienne base est conservée **en clair** comme sauvegarde lors du premier lancement ; protégez-la également. Si l'initialisation est interrompue, vérifiez les bases et les sauvegardes avant de supprimer le fichier `correction-encrypted.migration` dans `~/.gestion-correction` pour réessayer.
 
 ## Plagiat

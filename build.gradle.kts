@@ -39,6 +39,29 @@ application {
     applicationDefaultJvmArgs = listOf("--enable-native-access=javafx.graphics,ALL-UNNAMED")
 }
 
+val runtimeDependencyFiles = configurations.runtimeClasspath
+val jarOutputDirectory = layout.buildDirectory.dir("libs/${project.name}-${project.version}")
+val copyRuntimeDependencies = tasks.register<Sync>("copyRuntimeDependencies") {
+    from(runtimeDependencyFiles)
+    into(jarOutputDirectory.map { it.dir("lib") })
+}
+val copyEnvTemplate = tasks.register<Copy>("copyEnvTemplate") {
+    from(layout.projectDirectory.file(".env.example"))
+    into(jarOutputDirectory)
+    rename { ".env" }
+    onlyIf { !jarOutputDirectory.get().file(".env").asFile.exists() }
+}
+
+tasks.jar {
+    dependsOn(copyRuntimeDependencies, copyEnvTemplate)
+    destinationDirectory.set(jarOutputDirectory)
+    manifest {
+        attributes["Main-Class"] = application.mainClass.get()
+        attributes["Class-Path"] = runtimeDependencyFiles.get().files
+            .joinToString(" ") { "lib/${it.name}" }
+    }
+}
+
 /** Les tests chargent JavaFX et SQLite sur le classpath, dans le module non nommé. */
 tasks.withType<Test>().configureEach {
     jvmArgs("--enable-native-access=ALL-UNNAMED")
