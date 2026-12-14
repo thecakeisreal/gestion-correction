@@ -555,8 +555,10 @@ public class MainController extends ViewSupport {
     private void configurePaths() throws Exception {
         long evaluationId = evaluationId();
         Map<String, Object> evaluation = currentEvaluation().data();
-        boolean copiesLocked = !db.query("SELECT id FROM copie WHERE evaluation_id=?", evaluationId).isEmpty();
-        Optional<DirectoryDialog.Paths> paths = DirectoryDialog.show(stage, text(evaluation, "copies"),
+        String configuredCopiesPath = text(evaluation, "copies");
+        boolean copiesLocked = !configuredCopiesPath.isBlank()
+                && !db.query("SELECT id FROM copie WHERE evaluation_id=?", evaluationId).isEmpty();
+        Optional<DirectoryDialog.Paths> paths = DirectoryDialog.show(stage, configuredCopiesPath,
                 text(evaluation, "exports"), copiesLocked);
         if (paths.isEmpty()) return;
         String copiesPath = paths.get().copies();

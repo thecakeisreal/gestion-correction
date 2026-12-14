@@ -40,6 +40,6 @@
         <Label fx:id="exportHint" styleClass="validation-hint" wrapText="true"
                text="Pour exporter, configurez le dossier. Les copies sans association complète utiliseront le nom de leur dossier."/>
         <Label fx:id="sourceHint" styleClass="validation-hint" wrapText="true"
-               text="Sélectionnez une évaluation puis configurez le dossier des copies dans Dossiers."/>
+               text="Une copie vide peut être ajoutée sans dossier configuré. Le dossier sert à importer ou gérer les fichiers de copies."/>
     </VBox>
 </HBox>

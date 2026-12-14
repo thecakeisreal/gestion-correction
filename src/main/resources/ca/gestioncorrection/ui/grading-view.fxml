@@ -22,7 +22,7 @@
             <Label text="Critères de la copie sélectionnée — jaune : points non saisis"
                    styleClass="section-title" wrapText="true"/>
             <ListView fx:id="gradingCriteria" VBox.vgrow="ALWAYS"><placeholder><Label text="Aucun élément"/></placeholder></ListView>
-            <VBox spacing="3">
+            <VBox spacing="3" fx:id="criterionPointsPane">
                 <HBox alignment="CENTER_LEFT" spacing="6">
                     <Label text="Points du critère :"/>
                     <TextField fx:id="criterionPoints" promptText="0" prefWidth="80"/>
@@ -32,11 +32,31 @@
                 <Label text="Points rapides selon la pondération"/>
                 <FlowPane fx:id="quickPoints" hgap="4" vgap="4"/>
             </VBox>
+            <VBox fx:id="indicatorPointsContainer" spacing="6" visible="false" managed="false"/>
+            <Label fx:id="indicatorPointsHint" styleClass="validation-hint" wrapText="true"
+                   text="La somme des points des indicateurs ne peut pas dépasser la pondération du critère."
+                   visible="false" managed="false"/>
         </VBox>
         <VBox spacing="6" minWidth="200" HBox.hgrow="ALWAYS" styleClass="content-card">
+            <Label text="Indicateur" styleClass="section-title"/>
+            <ListView fx:id="gradingIndicators" minHeight="80" prefHeight="110" VBox.vgrow="ALWAYS">
+                <placeholder><Label text="Aucun élément"/></placeholder>
+            </ListView>
+            <Label text="Série de blocs" styleClass="section-title"/>
+            <ListView fx:id="gradingSeries" minHeight="80" prefHeight="90" VBox.vgrow="ALWAYS">
+                <placeholder><Label text="Aucun élément"/></placeholder>
+            </ListView>
             <Label text="Blocs — cliquez pour retenir ou retirer; les blocs retenus sont colorés"
                    styleClass="section-title" wrapText="true"/>
-            <ListView fx:id="gradingBlocks" VBox.vgrow="ALWAYS"><placeholder><Label text="Aucun élément"/></placeholder></ListView>
+            <ListView fx:id="gradingBlocks" VBox.vgrow="ALWAYS">
+                <placeholder><Label text="Aucun élément"/></placeholder>
+            </ListView>
+            <HBox spacing="6">
+                <Button fx:id="previousSeriesButton" text="Reculer" onAction="#previousSeries"
+                        maxWidth="Infinity" HBox.hgrow="ALWAYS"/>
+                <Button fx:id="nextSeriesButton" text="Avancer" onAction="#nextSeries"
+                        maxWidth="Infinity" HBox.hgrow="ALWAYS"/>
+            </HBox>
         </VBox>
         <VBox spacing="6" minWidth="200" HBox.hgrow="ALWAYS" styleClass="content-card">
             <Label text="Commentaires du critère — ✓ : sélectionné" styleClass="section-title" wrapText="true"/>

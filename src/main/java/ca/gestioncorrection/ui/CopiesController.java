@@ -78,7 +78,7 @@ public class CopiesController extends ViewSupport {
                 () -> !hasDistinctExportNames(), copies.getItems());
         copies.disableProperty().bind(noEvaluation);
         scanButton.disableProperty().bind(noSource);
-        addCopyButton.disableProperty().bind(noEvaluation.or(noSource));
+        addCopyButton.disableProperty().bind(noEvaluation);
         editStudentButton.disableProperty().bind(noEvaluation.or(noCopy));
         deleteCopyButton.disableProperty().bind(noEvaluation.or(noCopy));
         deleteAllCopiesButton.disableProperty().bind(noEvaluation.or(noCopies));
@@ -122,8 +122,15 @@ public class CopiesController extends ViewSupport {
         setRows(copies, rows("SELECT cp.*, CASE WHEN EXISTS (SELECT 1 FROM critere c "
                         + "WHERE c.evaluation_id=cp.evaluation_id) AND NOT EXISTS "
                         + "(SELECT 1 FROM critere c WHERE c.evaluation_id=cp.evaluation_id "
-                        + "AND NOT EXISTS (SELECT 1 FROM note n WHERE n.copie_id=cp.id "
-                        + "AND n.cible='C:'||c.id)) THEN 1 ELSE 0 END corrected "
+                        + "AND (EXISTS (SELECT 1 FROM serie_bloc sb JOIN indicateur i "
+                        + "ON i.id=sb.indicateur_id WHERE i.critere_id=c.id AND NOT EXISTS "
+                        + "(SELECT 1 FROM choix ch WHERE ch.copie_id=cp.id AND ch.serie_id=sb.id)) "
+                        + "OR (c.mode_points='CRITERE' AND NOT EXISTS (SELECT 1 FROM note n "
+                        + "WHERE n.copie_id=cp.id AND n.cible='C:'||c.id)) "
+                        + "OR (c.mode_points='INDICATEUR' AND EXISTS (SELECT 1 FROM indicateur i "
+                        + "WHERE i.critere_id=c.id AND NOT EXISTS (SELECT 1 FROM note n "
+                        + "WHERE n.copie_id=cp.id AND n.cible='I:'||i.id))))) "
+                        + "THEN 1 ELSE 0 END corrected "
                         + "FROM copie cp WHERE cp.evaluation_id=? ORDER BY cp.nom,cp.prenom,cp.dossier", row ->
                 text(row, "dossier")
                         + (text(row, "nom").isBlank() ? ""
@@ -141,7 +148,7 @@ public class CopiesController extends ViewSupport {
 
     /** Déclenche l'importation des sous-dossiers de copies. */
     @FXML private void scan() { safe(this::importCopies); }
-    /** Crée un dossier de copie vide et l'ajoute à l'évaluation. */
+    /** Ajoute une copie vide, avec dossier physique seulement si une racine est configurée. */
     @FXML private void addCopy() { safe(this::createEmptyCopy); }
     /** Ouvre l'association du nom et du prénom de la copie sélectionnée. */
     @FXML private void editStudent() { safe(this::associateStudent); }
@@ -164,10 +171,26 @@ public class CopiesController extends ViewSupport {
     /** Exporte les grilles de toutes les copies après confirmation. */
     @FXML private void exportAll() { safe(this::exportAllCopies); }
 
-    /** Importe les dossiers détectés et invite à vérifier les associations proposées. */
+    /** Choisit le format des noms, importe les dossiers et invite à vérifier les associations proposées. */
     private void importCopies() throws Exception {
         long evaluation = main.evaluationId();
-        files.scan(evaluation, source());
+        Path root = source();
+        List<CopyFileService.StudentNameFormat> formats = List.of(
+                CopyFileService.StudentNameFormat.FIRST_LAST_WITH_DA,
+                CopyFileService.StudentNameFormat.LAST_FIRST_WITH_DA,
+                CopyFileService.StudentNameFormat.FIRST_LAST,
+                CopyFileService.StudentNameFormat.LAST_FIRST);
+        ChoiceDialog<CopyFileService.StudentNameFormat> dialog =
+                new ChoiceDialog<>(formats.get(0), formats);
+        UiStyles.apply(dialog.getDialogPane());
+        dialog.initOwner(stage);
+        dialog.setTitle("Format des noms des copies");
+        dialog.setHeaderText("Les dossiers non conformes seront importés sans association. "
+                + "Les noms supplémentaires sont ajoutés au nom de famille.");
+        dialog.setContentText("Format des dossiers :");
+        Optional<CopyFileService.StudentNameFormat> format = dialog.showAndWait();
+        if (format.isEmpty()) return;
+        files.scan(evaluation, root, format.get());
         main.refreshAll();
         info("Dossiers importés. Vérifiez ou complétez les associations nom/prénom/DA avant l'export.");
     }
@@ -245,10 +268,18 @@ public class CopiesController extends ViewSupport {
                 "Le nom et le prénom sont requis et doivent être valides pour un dossier Windows.", "", "");
         if (fields.isEmpty()) return;
         List<String> values = fields.get();
-        files.createEmptyCopy(evaluation, source(), required(values.get(0), "Le nom"),
-                required(values.get(1), "Le prénom"));
+        String copiesPath = text(main.currentEvaluation().data(), "copies");
+        String nom = required(values.get(0), "Le nom");
+        String prenom = required(values.get(1), "Le prénom");
+        if (copiesPath.isBlank()) {
+            files.createEmptyCopyWithoutFolder(evaluation, nom, prenom);
+        } else {
+            files.createEmptyCopy(evaluation, source(), nom, prenom);
+        }
         main.refreshAll();
-        info("Copie ajoutée avec un dossier vide.");
+        info(copiesPath.isBlank()
+                ? "Copie ajoutée sans dossier physique."
+                : "Copie ajoutée avec un dossier vide.");
     }
 
     private static boolean validStudentName(List<String> values) {

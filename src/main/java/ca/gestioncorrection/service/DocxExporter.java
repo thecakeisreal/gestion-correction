@@ -6,6 +6,8 @@ import org.apache.poi.xwpf.usermodel.*;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTPageMar;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTPageSz;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTSectPr;
+import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTTcPr;
+import org.openxmlformats.schemas.wordprocessingml.x2006.main.STMerge;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.STPageOrientation;
 import java.io.OutputStream;
 import java.math.BigDecimal;
@@ -149,8 +151,13 @@ public final class DocxExporter {
         if (criteria.isEmpty()) line(doc, "Aucun critère défini.", false);
         writeTable(doc, criteria, levels, copyId, false);
         Map<String, Object> criterionTotal = db.query(
-                "SELECT COALESCE(SUM(points),0) total FROM note WHERE copie_id=? "
-                        + "AND cible LIKE 'C:%'", copyId).get(0);
+                "SELECT COALESCE(SUM(CASE WHEN c.mode_points='INDICATEUR' THEN "
+                        + "COALESCE((SELECT SUM(n.points) FROM note n JOIN indicateur i "
+                        + "ON n.cible='I:'||i.id WHERE n.copie_id=? AND i.critere_id=c.id),0) "
+                        + "ELSE COALESCE((SELECT n.points FROM note n WHERE n.copie_id=? "
+                        + "AND n.cible='C:'||c.id),0) END),0) total "
+                        + "FROM critere c WHERE c.evaluation_id=?",
+                copyId, copyId, evalId).get(0);
         BigDecimal total = new BigDecimal(criterionTotal.get("total").toString());
         List<String> deductions = new ArrayList<>();
         for (Map<String, Object> deduction : db.query(
@@ -190,8 +197,10 @@ public final class DocxExporter {
                             List<Map<String, Object>> levels, long copyId, boolean emptyGrid) throws Exception {
         List<String> headers = new ArrayList<>(List.of("Critère", "Indicateur", "Points\n(obtenus / pondération)"));
         for (Map<String, Object> level : levels) {
-            headers.add(Objects.toString(level.get("nom"), "") + "\n["
-                    + formatNumber(level.get("minimum")) + " – " + formatNumber(level.get("maximum")) + "]");
+            String range = level.get("minimum") == null || level.get("maximum") == null ? ""
+                    : "\n[" + formatNumber(level.get("minimum")) + " – "
+                            + formatNumber(level.get("maximum")) + "]";
+            headers.add(Objects.toString(level.get("nom"), "") + range);
         }
         headers.add("Commentaire");
 
@@ -208,7 +217,11 @@ public final class DocxExporter {
         String lastRegion = null;
         for (Map<String, Object> criterion : criteria) {
             long criterionId = ((Number) criterion.get("id")).longValue();
-            XWPFTableRow row = table.createRow();
+            List<Map<String, Object>> indicators = db.query(
+                    "SELECT * FROM indicateur WHERE critere_id=? ORDER BY ordre,id", criterionId);
+            if (indicators.isEmpty()) {
+                throw new IllegalStateException("Le critère ne contient aucun indicateur.");
+            }
             String region = Objects.toString(criterion.get("region"), "");
             String criterionLabel = text(criterion, "nom");
             if (!region.isBlank()) {
@@ -219,19 +232,6 @@ public final class DocxExporter {
                 }
             }
             lastRegion = region;
-            setCellText(row.getCell(0), criterionLabel, false);
-            setIndicatorCell(row.getCell(1), text(criterion, "indicateur"));
-            setCellText(row.getCell(2), emptyGrid
-                    ? "— / " + formatNumber(criterion.get("ponderation"))
-                    : criterionPoints(copyId, criterionId, criterion), false);
-
-            Map<Long, List<Map<String, Object>>> blocksByLevel = new HashMap<>();
-            for (Map<String, Object> block : db.query(
-                    "SELECT b.* FROM bloc b JOIN niveau n ON n.id=b.niveau_id "
-                            + "WHERE b.critere_id=? ORDER BY n.minimum,b.id", criterionId)) {
-                long levelId = ((Number) block.get("niveau_id")).longValue();
-                blocksByLevel.computeIfAbsent(levelId, key -> new ArrayList<>()).add(block);
-            }
             Set<Long> selected = new HashSet<>();
             if (!emptyGrid) {
                 for (Map<String, Object> choice : db.query(
@@ -239,11 +239,6 @@ public final class DocxExporter {
                     selected.add(((Number) choice.get("bloc_id")).longValue());
                 }
             }
-            for (int index = 0; index < levels.size(); index++) {
-                long levelId = ((Number) levels.get(index).get("id")).longValue();
-                setLevelCell(row.getCell(index + 3), blocksByLevel.getOrDefault(levelId, List.of()), selected);
-            }
-
             List<String> comments = new ArrayList<>();
             if (emptyGrid) {
                 for (Map<String, Object> comment : db.query(
@@ -261,8 +256,54 @@ public final class DocxExporter {
                     comments.add(formatLoss(loss) + " " + text(comment, "texte"));
                 }
             }
-            setCellText(row.getCell(headers.size() - 1), String.join("\n", comments), false);
-            setColumnWidths(row, levels.size());
+            List<XWPFTableRow> criterionRows = new ArrayList<>();
+            for (int indicatorIndex = 0; indicatorIndex < indicators.size(); indicatorIndex++) {
+                Map<String, Object> indicator = indicators.get(indicatorIndex);
+                List<Map<String, Object>> series = db.query(
+                        "SELECT * FROM serie_bloc WHERE indicateur_id=? ORDER BY ordre,id",
+                        indicator.get("id"));
+                if (series.isEmpty()) {
+                    throw new IllegalStateException("Un indicateur doit contenir au moins une série de blocs.");
+                }
+                for (int seriesIndex = 0; seriesIndex < series.size(); seriesIndex++) {
+                    Map<String, Object> seriesDefinition = series.get(seriesIndex);
+                    XWPFTableRow row = table.createRow();
+                    boolean firstCriterionRow = criterionRows.isEmpty();
+                    setCellText(row.getCell(0), firstCriterionRow ? criterionLabel : "", false);
+                    setIndicatorCell(row.getCell(1), indicator, seriesIndex == 0);
+                    setVerticalMerge(row.getCell(1), seriesIndex == 0);
+                    setCellText(row.getCell(2), firstCriterionRow
+                            ? emptyGrid ? "— / " + formatNumber(criterion.get("ponderation"))
+                                    : criterionPoints(copyId, criterionId, criterion)
+                            : "", false);
+                    Map<Long, List<Map<String, Object>>> blocksByLevel = new HashMap<>();
+                    for (Map<String, Object> block : db.query(
+                            "SELECT b.*,n.minimum FROM bloc b JOIN niveau n ON n.id=b.niveau_id "
+                                    + "WHERE b.serie_id=? ORDER BY n.minimum,b.id",
+                            seriesDefinition.get("id"))) {
+                        long levelId = ((Number) block.get("niveau_id")).longValue();
+                        blocksByLevel.computeIfAbsent(levelId, key -> new ArrayList<>()).add(block);
+                    }
+                    for (int index = 0; index < levels.size(); index++) {
+                        long levelId = ((Number) levels.get(index).get("id")).longValue();
+                        setSeriesLevelCell(row.getCell(index + 3),
+                                blocksByLevel.getOrDefault(levelId, List.of()), selected);
+                    }
+                    setCellText(row.getCell(headers.size() - 1),
+                            firstCriterionRow ? String.join("\n", comments) : "", false);
+                    setColumnWidths(row, levels.size());
+                    criterionRows.add(row);
+                }
+            }
+            if (criterionRows.size() > 1) {
+                int[] mergedColumns = {0, 2, headers.size() - 1};
+                for (int column : mergedColumns) {
+                    for (int rowIndex = 0; rowIndex < criterionRows.size(); rowIndex++) {
+                        XWPFTableCell cell = criterionRows.get(rowIndex).getCell(column);
+                        setVerticalMerge(cell, rowIndex == 0);
+                    }
+                }
+            }
         }
     }
 
@@ -303,15 +344,22 @@ public final class DocxExporter {
         addCellParagraph(cell, text, bold, false);
     }
 
-    private static void setIndicatorCell(XWPFTableCell cell, String indicators) {
+    private static void setIndicatorCell(XWPFTableCell cell, Map<String, Object> indicator,
+                                         boolean firstSeries) {
         clearCell(cell);
-        for (String indicator : indicators.split("\\R")) {
-            addCellParagraph(cell, indicator, false, false);
-        }
+        if (firstSeries) addCellParagraph(cell, text(indicator, "texte"), false, false);
     }
 
-    /** Ajoute les textes de niveau et met en évidence chaque bloc sélectionné. */
-    private static void setLevelCell(XWPFTableCell cell, List<Map<String, Object>> blocks, Set<Long> selected) {
+    /** Marque une cellule comme départ ou continuation d'une fusion verticale Word. */
+    private static void setVerticalMerge(XWPFTableCell cell, boolean first) {
+        CTTcPr properties = cell.getCTTc().isSetTcPr()
+                ? cell.getCTTc().getTcPr() : cell.getCTTc().addNewTcPr();
+        properties.addNewVMerge().setVal(first ? STMerge.RESTART : STMerge.CONTINUE);
+    }
+
+    /** Ajoute les seuls textes des blocs d'une série et met en évidence les choix enregistrés. */
+    private static void setSeriesLevelCell(XWPFTableCell cell, List<Map<String, Object>> blocks,
+                                           Set<Long> selected) {
         clearCell(cell);
         if (blocks.isEmpty()) {
             addCellParagraph(cell, "—", false, false);
@@ -347,8 +395,21 @@ public final class DocxExporter {
     private String criterionPoints(long copyId, long criterionId, Map<String, Object> criterion)
             throws Exception {
         List<Map<String, Object>> points = db.query(
-                "SELECT points FROM note WHERE copie_id=? AND cible=?", copyId, "C:" + criterionId);
-        String earned = points.isEmpty() ? "—" : formatNumber(points.get(0).get("points"));
+                "SELECT COALESCE(SUM(n.points),0) total,COUNT(n.cible) entered,"
+                        + "(SELECT COUNT(*) FROM indicateur WHERE critere_id=?) indicators "
+                        + "FROM note n JOIN indicateur i ON n.cible='I:'||i.id "
+                        + "WHERE n.copie_id=? AND i.critere_id=?",
+                criterionId, copyId, criterionId);
+        String earned;
+        if ("INDICATEUR".equals(text(criterion, "mode_points"))) {
+            Map<String, Object> row = points.get(0);
+            earned = ((Number) row.get("entered")).intValue() == 0
+                    ? "—" : formatNumber(row.get("total"));
+        } else {
+            List<Map<String, Object>> criterionNote = db.query(
+                    "SELECT points FROM note WHERE copie_id=? AND cible=?", copyId, "C:" + criterionId);
+            earned = criterionNote.isEmpty() ? "—" : formatNumber(criterionNote.get(0).get("points"));
+        }
         return earned + " / " + formatNumber(criterion.get("ponderation"));
     }
 

@@ -7,6 +7,7 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import org.sqlite.mc.SQLiteMCChacha20Config;
 
 /**
@@ -45,11 +46,18 @@ public final class Database implements AutoCloseable {
             migratePlagiarismFlag();
             s.executeUpdate("CREATE UNIQUE INDEX IF NOT EXISTS copie_anonyme_dossier_unique ON copie(dossier) WHERE anonyme=1");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS copie_fichier_anonyme (copie_id INTEGER NOT NULL REFERENCES copie(id) ON DELETE CASCADE, chemin_original TEXT NOT NULL, chemin_anonyme TEXT NOT NULL, PRIMARY KEY(copie_id,chemin_original), UNIQUE(copie_id,chemin_anonyme))");
-            s.executeUpdate("CREATE TABLE IF NOT EXISTS niveau (id INTEGER PRIMARY KEY, evaluation_id INTEGER NOT NULL REFERENCES evaluation(id), nom TEXT NOT NULL, minimum REAL NOT NULL, maximum REAL NOT NULL)");
-            s.executeUpdate("CREATE TABLE IF NOT EXISTS critere (id INTEGER PRIMARY KEY, evaluation_id INTEGER NOT NULL REFERENCES evaluation(id), region TEXT NOT NULL DEFAULT '', nom TEXT NOT NULL, indicateur TEXT NOT NULL, ponderation REAL NOT NULL)");
-            s.executeUpdate("CREATE TABLE IF NOT EXISTS bloc (id INTEGER PRIMARY KEY, critere_id INTEGER NOT NULL REFERENCES critere(id), niveau_id INTEGER NOT NULL REFERENCES niveau(id), texte TEXT NOT NULL)");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS niveau (id INTEGER PRIMARY KEY, evaluation_id INTEGER NOT NULL REFERENCES evaluation(id), nom TEXT NOT NULL, minimum REAL, maximum REAL)");
+            migrateOptionalLevelRanges();
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS critere (id INTEGER PRIMARY KEY, evaluation_id INTEGER NOT NULL REFERENCES evaluation(id), region TEXT NOT NULL DEFAULT '', nom TEXT NOT NULL, indicateur TEXT NOT NULL, ponderation REAL NOT NULL, mode_points TEXT NOT NULL DEFAULT 'CRITERE')");
+            ensureColumn("critere", "mode_points", "TEXT NOT NULL DEFAULT 'CRITERE'");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS indicateur (id INTEGER PRIMARY KEY, critere_id INTEGER NOT NULL REFERENCES critere(id), texte TEXT NOT NULL, ordre INTEGER NOT NULL DEFAULT 0)");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS serie_bloc (id INTEGER PRIMARY KEY, indicateur_id INTEGER NOT NULL REFERENCES indicateur(id), nom TEXT NOT NULL, ordre INTEGER NOT NULL DEFAULT 0)");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS bloc (id INTEGER PRIMARY KEY, critere_id INTEGER NOT NULL REFERENCES critere(id), serie_id INTEGER REFERENCES serie_bloc(id), niveau_id INTEGER NOT NULL REFERENCES niveau(id), texte TEXT NOT NULL)");
+            ensureColumn("bloc", "serie_id", "INTEGER REFERENCES serie_bloc(id)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS choix (copie_id INTEGER NOT NULL REFERENCES copie(id), critere_id INTEGER NOT NULL REFERENCES critere(id), bloc_id INTEGER NOT NULL REFERENCES bloc(id), PRIMARY KEY(copie_id,critere_id,bloc_id))");
             migrateChoicesToMultipleSelection();
+            ensureColumn("choix", "serie_id", "INTEGER REFERENCES serie_bloc(id)");
+            migrateIndicatorSeries();
             s.executeUpdate("CREATE TABLE IF NOT EXISTS commentaire (id INTEGER PRIMARY KEY, critere_id INTEGER NOT NULL REFERENCES critere(id), texte TEXT NOT NULL, perte REAL NOT NULL)");
             migrateCommentsToCriteria();
             s.executeUpdate("CREATE TABLE IF NOT EXISTS commentaire_choisi (copie_id INTEGER NOT NULL REFERENCES copie(id), commentaire_id INTEGER NOT NULL REFERENCES commentaire(id), perte_override REAL, PRIMARY KEY(copie_id,commentaire_id))");
@@ -131,6 +139,56 @@ public final class Database implements AutoCloseable {
         }
     }
 
+    /** Rend facultatives les plages des niveaux qualitatifs sans perdre les anciennes valeurs. */
+    private void migrateOptionalLevelRanges() throws SQLException {
+        boolean requiresMigration = false;
+        try (Statement statement = connection.createStatement();
+             ResultSet columns = statement.executeQuery("PRAGMA table_info(niveau)")) {
+            while (columns.next()) {
+                String name = columns.getString("name");
+                if (("minimum".equals(name) || "maximum".equals(name))
+                        && columns.getInt("notnull") != 0) {
+                    requiresMigration = true;
+                }
+            }
+        }
+        if (!requiresMigration) return;
+
+        boolean foreignKeysEnabled;
+        try (Statement statement = connection.createStatement();
+             ResultSet result = statement.executeQuery("PRAGMA foreign_keys")) {
+            foreignKeysEnabled = result.next() && result.getInt(1) != 0;
+        }
+        try (Statement statement = connection.createStatement()) {
+            statement.execute("PRAGMA foreign_keys=OFF");
+        }
+        boolean autoCommit = connection.getAutoCommit();
+        connection.setAutoCommit(false);
+        try (Statement statement = connection.createStatement()) {
+            statement.executeUpdate("CREATE TABLE niveau_optional_ranges_migration ("
+                    + "id INTEGER PRIMARY KEY, evaluation_id INTEGER NOT NULL REFERENCES evaluation(id), "
+                    + "nom TEXT NOT NULL, minimum REAL, maximum REAL)");
+            statement.executeUpdate("INSERT INTO niveau_optional_ranges_migration"
+                    + "(id,evaluation_id,nom,minimum,maximum) "
+                    + "SELECT id,evaluation_id,nom,minimum,maximum FROM niveau");
+            statement.executeUpdate("DROP TABLE niveau");
+            statement.executeUpdate("ALTER TABLE niveau_optional_ranges_migration RENAME TO niveau");
+            connection.commit();
+        } catch (SQLException exception) {
+            try {
+                connection.rollback();
+            } catch (SQLException rollbackFailure) {
+                exception.addSuppressed(rollbackFailure);
+            }
+            throw exception;
+        } finally {
+            connection.setAutoCommit(autoCommit);
+            try (Statement statement = connection.createStatement()) {
+                statement.execute("PRAGMA foreign_keys=" + (foreignKeysEnabled ? "ON" : "OFF"));
+            }
+        }
+    }
+
     /** Migre l'ancienne clé unique par critère en clé autorisant plusieurs blocs choisis. */
     private void migrateChoicesToMultipleSelection() throws SQLException {
         Map<String, Integer> primaryKeys = new LinkedHashMap<>();
@@ -166,6 +224,67 @@ public final class Database implements AutoCloseable {
             throw exception;
         } finally {
             connection.setAutoCommit(autoCommit);
+        }
+    }
+
+    /** Ajoute les indicateurs et séries implicites aux grilles et choix existants. */
+    private void migrateIndicatorSeries() throws SQLException {
+        List<Map<String, Object>> criteria = query("SELECT id,indicateur FROM critere ORDER BY id");
+        for (Map<String, Object> criterion : criteria) {
+            long criterionId = ((Number) criterion.get("id")).longValue();
+            List<Map<String, Object>> indicators = query(
+                    "SELECT id FROM indicateur WHERE critere_id=? ORDER BY ordre,id", criterionId);
+            if (indicators.isEmpty()) {
+                long indicatorId = insert("INSERT INTO indicateur(critere_id,texte,ordre) VALUES(?,?,?)",
+                        criterionId, Objects.toString(criterion.get("indicateur"), ""), 1);
+                insert("INSERT INTO serie_bloc(indicateur_id,nom,ordre) VALUES(?,?,?)",
+                        indicatorId, "Série 1", 1);
+                continue;
+            }
+            for (Map<String, Object> indicator : indicators) {
+                long indicatorId = ((Number) indicator.get("id")).longValue();
+                if (query("SELECT id FROM serie_bloc WHERE indicateur_id=? LIMIT 1", indicatorId).isEmpty()) {
+                    insert("INSERT INTO serie_bloc(indicateur_id,nom,ordre) VALUES(?,?,?)",
+                            indicatorId, "Série 1", 1);
+                }
+            }
+        }
+        execute("UPDATE bloc SET serie_id=(SELECT sb.id FROM serie_bloc sb "
+                + "JOIN indicateur i ON i.id=sb.indicateur_id WHERE i.critere_id=bloc.critere_id "
+                + "ORDER BY i.ordre,i.id,sb.ordre,sb.id LIMIT 1) WHERE serie_id IS NULL");
+        execute("UPDATE choix SET serie_id=(SELECT b.serie_id FROM bloc b WHERE b.id=choix.bloc_id) "
+                + "WHERE serie_id IS NULL");
+        try (Statement statement = connection.createStatement()) {
+            statement.executeUpdate("CREATE INDEX IF NOT EXISTS bloc_serie_niveau_idx ON bloc(serie_id,niveau_id,id)");
+            statement.executeUpdate("CREATE INDEX IF NOT EXISTS choix_copie_serie_idx ON choix(copie_id,serie_id)");
+            statement.executeUpdate("CREATE TRIGGER IF NOT EXISTS critere_default_indicator "
+                    + "AFTER INSERT ON critere BEGIN "
+                    + "INSERT INTO indicateur(critere_id,texte,ordre) VALUES(NEW.id,NEW.indicateur,1); END");
+            statement.executeUpdate("CREATE TRIGGER IF NOT EXISTS indicateur_default_series "
+                    + "AFTER INSERT ON indicateur BEGIN "
+                    + "INSERT INTO serie_bloc(indicateur_id,nom,ordre) VALUES(NEW.id,'Série 1',1); END");
+            statement.executeUpdate("CREATE TRIGGER IF NOT EXISTS bloc_default_series "
+                    + "AFTER INSERT ON bloc WHEN NEW.serie_id IS NULL BEGIN "
+                    + "UPDATE bloc SET serie_id=(SELECT sb.id FROM serie_bloc sb "
+                    + "JOIN indicateur i ON i.id=sb.indicateur_id WHERE i.critere_id=NEW.critere_id "
+                    + "ORDER BY i.ordre,i.id,sb.ordre,sb.id LIMIT 1) WHERE id=NEW.id; END");
+            statement.executeUpdate("CREATE TRIGGER IF NOT EXISTS choix_default_series "
+                    + "AFTER INSERT ON choix WHEN NEW.serie_id IS NULL BEGIN "
+                    + "UPDATE choix SET serie_id=(SELECT b.serie_id FROM bloc b WHERE b.id=NEW.bloc_id) "
+                    + "WHERE copie_id=NEW.copie_id AND critere_id=NEW.critere_id AND bloc_id=NEW.bloc_id; END");
+        }
+    }
+
+    /** Ajoute une colonne si la base existante ne la possède pas encore. */
+    private void ensureColumn(String table, String column, String definition) throws SQLException {
+        try (Statement statement = connection.createStatement();
+             ResultSet columns = statement.executeQuery("PRAGMA table_info(" + table + ")")) {
+            while (columns.next()) {
+                if (column.equals(columns.getString("name"))) return;
+            }
+        }
+        try (Statement statement = connection.createStatement()) {
+            statement.executeUpdate("ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition);
         }
     }
 
@@ -292,7 +411,7 @@ public final class Database implements AutoCloseable {
     public void endTransaction() throws SQLException { connection.setAutoCommit(true); }
 
     /**
-     * Crée ou modifie un niveau après validation de ses bornes inclusives et de leur non-chevauchement.
+     * Crée ou modifie un niveau borné et sans chevauchement; conservée pour les appels numériques existants.
      * @param evaluation identifiant de l'évaluation
      * @param id identifiant du niveau à modifier, ou {@code null} pour une création
      * @param name nom du niveau
@@ -302,10 +421,31 @@ public final class Database implements AutoCloseable {
      * @throws SQLException si la lecture ou l'écriture échoue
      */
     public void saveLevel(long evaluation, Long id, String name, double min, double max) throws SQLException {
-        if (!Double.isFinite(min) || !Double.isFinite(max) || min > max)
+        saveLevel(evaluation, id, name, Double.valueOf(min), Double.valueOf(max));
+    }
+
+    /**
+     * Crée ou modifie un niveau avec une plage inclusive facultative.
+     * @param evaluation identifiant de l'évaluation
+     * @param id identifiant du niveau à modifier, ou {@code null} pour une création
+     * @param name nom du niveau
+     * @param min borne inférieure incluse, ou {@code null} pour un niveau qualitatif
+     * @param max borne supérieure incluse, ou {@code null} pour un niveau qualitatif
+     * @throws IllegalArgumentException si les bornes sont invalides ou chevauchent un autre niveau
+     * @throws SQLException si la lecture ou l'écriture échoue
+     */
+    public void saveLevel(long evaluation, Long id, String name, Double min, Double max) throws SQLException {
+        if ((min == null) != (max == null)) {
+            throw new IllegalArgumentException("Saisissez les deux bornes du niveau, ou laissez-les toutes deux vides.");
+        }
+        if (min != null && (!Double.isFinite(min) || !Double.isFinite(max) || min > max)) {
             throw new IllegalArgumentException("La plage doit contenir deux nombres finis, avec un minimum inférieur ou égal au maximum.");
-        if (!query("SELECT id FROM niveau WHERE evaluation_id=? AND id<>? AND minimum<=? AND maximum>=?", evaluation, id == null ? -1 : id, max, min).isEmpty())
+        }
+        if (min != null && !query(
+                "SELECT id FROM niveau WHERE evaluation_id=? AND id<>? AND minimum<=? AND maximum>=?",
+                evaluation, id == null ? -1 : id, max, min).isEmpty()) {
             throw new IllegalArgumentException("Les plages des niveaux ne doivent pas se chevaucher, même à leurs bornes.");
+        }
         if (id == null) insert("INSERT INTO niveau(evaluation_id,nom,minimum,maximum) VALUES(?,?,?,?)", evaluation, name, min, max);
         else execute("UPDATE niveau SET nom=?,minimum=?,maximum=? WHERE id=? AND evaluation_id=?", name, min, max, id, evaluation);
     }

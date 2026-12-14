@@ -6,6 +6,11 @@ import ca.gestioncorrection.service.DocxExporter;
 import ca.gestioncorrection.service.CopyFileService;
 import ca.gestioncorrection.service.GridDocxImporter;
 import org.apache.poi.xwpf.usermodel.XWPFDocument;
+import org.apache.poi.xwpf.usermodel.XWPFTable;
+import org.apache.poi.xwpf.usermodel.XWPFTableCell;
+import org.apache.poi.xwpf.usermodel.XWPFTableRow;
+import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTTcPr;
+import org.openxmlformats.schemas.wordprocessingml.x2006.main.STMerge;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import java.io.IOException;
@@ -146,6 +151,66 @@ class WorkflowTest {
         assertFalse(Files.exists(temp.resolve("correction-encrypted.db")));
     }
 
+    /** Vérifie que la réinitialisation supprime la grille et ses corrections, mais conserve les déductions. */
+    @Test void resetGridClearsCorrectionDataAndPreservesDeductions() throws Exception {
+        try (Database db = new Database(temp.resolve("reset-grid.db"), TEST_KEY)) {
+            long evaluationId = evaluation(db, temp, temp);
+            long levelId = db.insert(
+                    "INSERT INTO niveau(evaluation_id,nom,minimum,maximum) VALUES(?,?,?,?)",
+                    evaluationId, "Niveau", 0, 10);
+            long criterionId = db.insert(
+                    "INSERT INTO critere(evaluation_id,region,nom,indicateur,ponderation) VALUES(?,?,?,?,?)",
+                    evaluationId, "Région", "Critère", "Indicateur", 10);
+            long indicatorId = ((Number) db.query(
+                    "SELECT id FROM indicateur WHERE critere_id=?", criterionId).get(0).get("id")).longValue();
+            long seriesId = ((Number) db.query(
+                    "SELECT id FROM serie_bloc WHERE indicateur_id=?", indicatorId).get(0).get("id")).longValue();
+            long blockId = db.insert(
+                    "INSERT INTO bloc(critere_id,serie_id,niveau_id,texte) VALUES(?,?,?,?)",
+                    criterionId, seriesId, levelId, "Bloc");
+            long commentId = db.insert(
+                    "INSERT INTO commentaire(critere_id,texte,perte) VALUES(?,?,?)",
+                    criterionId, "Commentaire", 1);
+            long copyId = db.insert(
+                    "INSERT INTO copie(evaluation_id,dossier,original,nom,prenom) VALUES(?,?,?,?,?)",
+                    evaluationId, "copie", "copie", "Élève", "Test");
+            db.insert("INSERT INTO choix(copie_id,critere_id,bloc_id) VALUES(?,?,?)",
+                    copyId, criterionId, blockId);
+            db.insert("INSERT INTO commentaire_choisi(copie_id,commentaire_id) VALUES(?,?)",
+                    copyId, commentId);
+            db.insert("INSERT INTO note(copie_id,cible,points) VALUES(?,?,?)",
+                    copyId, "C:" + criterionId, 5);
+            db.insert("INSERT INTO note(copie_id,cible,points) VALUES(?,?,?)",
+                    copyId, "I:" + indicatorId, 5);
+            db.insert("INSERT INTO note(copie_id,cible,points) VALUES(?,?,?)",
+                    copyId, "R:Région", 5);
+            long deductionId = db.insert(
+                    "INSERT INTO deduction(evaluation_id,texte,perte) VALUES(?,?,?)",
+                    evaluationId, "Retard", 2);
+            db.insert("INSERT INTO deduction_choisie(copie_id,deduction_id) VALUES(?,?)",
+                    copyId, deductionId);
+            db.execute("INSERT INTO grille_lock(evaluation_id,locked) VALUES(?,1)", evaluationId);
+
+            GridDocxImporter importer = new GridDocxImporter();
+            assertThrows(IllegalArgumentException.class, () -> importer.resetGrid(db, evaluationId));
+            assertEquals(1, db.query("SELECT id FROM critere WHERE id=?", criterionId).size());
+
+            db.execute("UPDATE grille_lock SET locked=0 WHERE evaluation_id=?", evaluationId);
+            importer.resetGrid(db, evaluationId);
+
+            assertTrue(db.query("SELECT id FROM niveau WHERE evaluation_id=?", evaluationId).isEmpty());
+            assertTrue(db.query("SELECT id FROM critere WHERE evaluation_id=?", evaluationId).isEmpty());
+            assertTrue(db.query("SELECT id FROM indicateur WHERE critere_id=?", criterionId).isEmpty());
+            assertTrue(db.query("SELECT id FROM serie_bloc WHERE indicateur_id=?", indicatorId).isEmpty());
+            assertTrue(db.query("SELECT id FROM commentaire WHERE critere_id=?", criterionId).isEmpty());
+            assertTrue(db.query("SELECT * FROM choix WHERE copie_id=?", copyId).isEmpty());
+            assertTrue(db.query("SELECT * FROM commentaire_choisi WHERE copie_id=?", copyId).isEmpty());
+            assertTrue(db.query("SELECT * FROM note WHERE copie_id=?", copyId).isEmpty());
+            assertEquals(1, db.query("SELECT id FROM deduction WHERE id=?", deductionId).size());
+            assertEquals(1, db.query("SELECT * FROM deduction_choisie WHERE copie_id=?", copyId).size());
+        }
+    }
+
     /** Crée la hiérarchie minimale nécessaire aux tests de correction. */
     private long evaluation(Database db, Path copies, Path exports) throws Exception {
         long session = db.insert("INSERT INTO session(nom) VALUES(?)", "Automne");
@@ -165,6 +230,35 @@ class WorkflowTest {
             long a = ((Number) db.query("SELECT id FROM niveau WHERE nom='A'").get(0).get("id")).longValue();
             db.saveLevel(e, a, "A", 0, 9);
             assertThrows(IllegalArgumentException.class, () -> db.saveLevel(e, a, "A", 0, 11));
+        }
+    }
+
+    /** Vérifie qu'une base existante conserve ses niveaux pendant la migration de plages facultatives. */
+    @Test void migratesExistingLevelRangesToNullableColumns() throws Exception {
+        Path databaseFile = temp.resolve("legacy-levels.db");
+        long evaluationId;
+        try (Database db = new Database(databaseFile, TEST_KEY)) {
+            evaluationId = evaluation(db, temp, temp);
+            db.insert("INSERT INTO niveau(evaluation_id,nom,minimum,maximum) VALUES(?,?,?,?)",
+                    evaluationId, "Ancien niveau", 2, 8);
+            db.execute("DROP TABLE niveau");
+            db.execute("CREATE TABLE niveau (id INTEGER PRIMARY KEY, evaluation_id INTEGER NOT NULL "
+                    + "REFERENCES evaluation(id), nom TEXT NOT NULL, minimum REAL NOT NULL, maximum REAL NOT NULL)");
+            db.insert("INSERT INTO niveau(evaluation_id,nom,minimum,maximum) VALUES(?,?,?,?)",
+                    evaluationId, "Ancien niveau", 2, 8);
+        }
+
+        try (Database db = new Database(databaseFile, TEST_KEY)) {
+            Map<String, Object> level = db.query(
+                    "SELECT nom,minimum,maximum FROM niveau WHERE evaluation_id=?", evaluationId).get(0);
+            assertEquals("Ancien niveau", level.get("nom"));
+            assertEquals(2.0, ((Number) level.get("minimum")).doubleValue());
+            assertEquals(8.0, ((Number) level.get("maximum")).doubleValue());
+            assertEquals(0, ((Number) db.query("PRAGMA table_info(niveau)").stream()
+                    .filter(column -> "minimum".equals(column.get("name"))).findFirst().orElseThrow()
+                    .get("notnull")).intValue());
+            db.saveLevel(evaluationId, null, "Niveau qualitatif", null, null);
+            assertTrue(db.query("SELECT id FROM niveau WHERE nom=?", "Niveau qualitatif").size() == 1);
         }
     }
 
@@ -198,6 +292,10 @@ class WorkflowTest {
         try (Database db = new Database(databaseFile, TEST_KEY)) {
             assertEquals(1, db.query("SELECT bloc_id FROM choix WHERE copie_id=? AND critere_id=?",
                     copy, criterion).size());
+            assertEquals(1, db.query("SELECT ch.serie_id FROM choix ch JOIN serie_bloc sb "
+                            + "ON sb.id=ch.serie_id JOIN indicateur i ON i.id=sb.indicateur_id "
+                            + "WHERE ch.copie_id=? AND ch.critere_id=? AND i.texte=?",
+                    copy, criterion, "Indicateur").size());
             db.execute("INSERT INTO choix(copie_id,critere_id,bloc_id) VALUES(?,?,?)",
                     copy, criterion, secondBlock);
             assertEquals(2, db.query("SELECT bloc_id FROM choix WHERE copie_id=? AND critere_id=?",
@@ -245,6 +343,71 @@ class WorkflowTest {
                     "SELECT perte_override FROM commentaire_choisi WHERE copie_id=? AND commentaire_id=?",
                     copy, comment).get(0).get("perte_override")).doubleValue());
             assertTrue(db.query("PRAGMA foreign_key_check").isEmpty());
+        }
+    }
+
+    /** Vérifie qu'une copie peut être enregistrée sans créer de dossier physique. */
+    @Test void registersEmptyCopyWithoutFolder() throws Exception {
+        try (Database db = new Database(temp.resolve("copy-without-folder.db"), TEST_KEY)) {
+            long evaluationId = evaluation(db, temp, temp);
+            long copyId = new CopyFileService(db).createEmptyCopyWithoutFolder(
+                    evaluationId, "  Exemple  ", "  Élève ");
+
+            Map<String, Object> copy = db.query("SELECT * FROM copie WHERE id=?", copyId).get(0);
+            assertEquals("Exemple, Élève", copy.get("dossier"));
+            assertEquals("Exemple, Élève", copy.get("original"));
+            assertEquals("Exemple", copy.get("nom"));
+            assertEquals("Élève", copy.get("prenom"));
+            assertFalse(Files.exists(temp.resolve("Exemple, Élève")));
+        }
+    }
+
+    /** Vérifie les quatre formats choisis et l'import sans association pour un nom incompatible. */
+    @Test void scansUsingSelectedStudentNameFormat() throws Exception {
+        Path copies = Files.createDirectory(temp.resolve("formatted-copies"));
+        for (String folder : List.of(
+                "Jean Pierre Tremblay (1234567)",
+                "Tremblay, Jean Pierre (1234567)",
+                "Jean Pierre Tremblay",
+                "Tremblay, Jean Pierre",
+                "Dossier",
+                "Tremblay, Jean (1234567)")) {
+            Files.createDirectory(copies.resolve(folder));
+        }
+
+        try (Database db = new Database(temp.resolve("formatted-copy-import.db"), TEST_KEY)) {
+            CopyFileService service = new CopyFileService(db);
+            List<CopyFileService.StudentNameFormat> formats = List.of(
+                    CopyFileService.StudentNameFormat.FIRST_LAST_WITH_DA,
+                    CopyFileService.StudentNameFormat.LAST_FIRST_WITH_DA,
+                    CopyFileService.StudentNameFormat.FIRST_LAST,
+                    CopyFileService.StudentNameFormat.LAST_FIRST);
+            List<String> matchingFolders = List.of(
+                    "Jean Pierre Tremblay (1234567)",
+                    "Tremblay, Jean Pierre (1234567)",
+                    "Jean Pierre Tremblay",
+                    "Tremblay, Jean Pierre");
+            List<String> expectedLastNames = List.of(
+                    "Pierre Tremblay", "Tremblay Pierre", "Pierre Tremblay", "Tremblay Pierre");
+            List<String> expectedFirstNames = List.of("Jean", "Jean", "Jean", "Jean");
+            List<String> expectedDa = List.of("1234567", "1234567", "", "");
+
+            for (int index = 0; index < formats.size(); index++) {
+                long evaluationId = evaluation(db, temp, temp);
+                service.scan(evaluationId, copies, formats.get(index));
+                Map<String, Object> match = db.query(
+                        "SELECT nom,prenom,da FROM copie WHERE evaluation_id=? AND dossier=?",
+                        evaluationId, matchingFolders.get(index)).get(0);
+                assertEquals(expectedLastNames.get(index), match.get("nom"));
+                assertEquals(expectedFirstNames.get(index), match.get("prenom"));
+                assertEquals(expectedDa.get(index), match.get("da"));
+                Map<String, Object> invalid = db.query(
+                        "SELECT nom,prenom,da FROM copie WHERE evaluation_id=? AND dossier='Dossier'",
+                        evaluationId).get(0);
+                assertEquals("", invalid.get("nom"));
+                assertEquals("", invalid.get("prenom"));
+                assertEquals("", invalid.get("da"));
+            }
         }
     }
 
@@ -446,6 +609,9 @@ class WorkflowTest {
                     imported.blocksByLevel());
             assertEquals(List.of(new GridDocxImporter.Comment("Justification absente\nà préciser", 3)),
                     imported.comments());
+            assertEquals("CRITERE", imported.pointsMode());
+            assertEquals("Exactitude\nClarté", imported.indicators().get(0).text());
+            assertEquals("Série 1", imported.indicators().get(0).series().get(0).name());
             assertEquals("Nom, Prénom.docx", file.getFileName().toString());
             try (XWPFDocument document = new XWPFDocument(Files.newInputStream(file))) {
                 assertEquals("landscape", document.getDocument().getBody().getSectPr()
@@ -463,10 +629,12 @@ class WorkflowTest {
                 var row = table.getRow(1);
                 assertTrue(row.getCell(0).getText().contains("Points de la région : 18"));
                 assertTrue(row.getCell(0).getText().contains("Analyse — Qualité"));
-                assertEquals(List.of("Exactitude", "Clarté"), row.getCell(1).getParagraphs().stream()
-                        .map(paragraph -> paragraph.getText()).toList());
+                assertEquals("Exactitude\nClarté", row.getCell(1).getText());
+                assertFalse(row.getCell(1).getText().contains("Mode de points"));
+                assertFalse(row.getCell(1).getText().contains("Indicateur 1"));
+                assertFalse(row.getCell(1).getText().contains("Série 1"));
                 assertEquals("7 / 25", row.getCell(2).getText());
-                assertEquals("Travail à améliorer", row.getCell(3).getText());
+                assertTrue(row.getCell(3).getText().contains("Travail à améliorer"));
                 assertTrue(row.getCell(4).getText().contains("Travail satisfaisant"));
                 assertTrue(row.getCell(4).getText().contains("Autre travail satisfaisant"));
                 assertFalse(row.getCell(4).getText().contains("[X]"));
@@ -601,6 +769,9 @@ class WorkflowTest {
             assertEquals("Analyse", criterion.region());
             assertEquals("Qualité", criterion.name());
             assertEquals("Exactitude\nClarté", criterion.indicator());
+            assertEquals("CRITERE", criterion.pointsMode());
+            assertEquals(1, criterion.indicators().size());
+            assertEquals(1, criterion.indicators().get(0).series().size());
             assertEquals(25, criterion.weight());
             assertEquals(List.of(List.of("Travail à améliorer"), List.of("Travail satisfaisant")),
                     criterion.blocksByLevel());
@@ -628,5 +799,347 @@ class WorkflowTest {
                     "SELECT id FROM commentaire WHERE critere_id IN "
                             + "(SELECT id FROM critere WHERE evaluation_id=?)", targetEvaluation).size());
         }
+    }
+
+    /** Vérifie le regroupement des lignes fusionnées à l'import et leur fusion à l'export. */
+    @Test void docxRoundTripsMultipleIndicatorsAndBlockSeries() throws Exception {
+        try (Database db = new Database(temp.resolve("hierarchy-docx.db"), TEST_KEY)) {
+            long sourceEvaluation = evaluation(db, temp, temp);
+            long targetEvaluation = evaluation(db, temp, temp);
+            long firstLevel = db.insert(
+                    "INSERT INTO niveau(evaluation_id,nom,minimum,maximum) VALUES(?,?,?,?)",
+                    sourceEvaluation, "Débutant", 0, 50);
+            long secondLevel = db.insert(
+                    "INSERT INTO niveau(evaluation_id,nom,minimum,maximum) VALUES(?,?,?,?)",
+                    sourceEvaluation, "Avancé", 51, 100);
+            long criterion = db.insert(
+                    "INSERT INTO critere(evaluation_id,region,nom,indicateur,ponderation,mode_points) "
+                            + "VALUES(?,?,?,?,?,?)",
+                    sourceEvaluation, "Analyse", "Qualité", "Analyse\ncritique", 25, "INDICATEUR");
+            long firstIndicator = ((Number) db.query(
+                    "SELECT id FROM indicateur WHERE critere_id=?", criterion).get(0).get("id")).longValue();
+            long firstSeries = ((Number) db.query(
+                    "SELECT id FROM serie_bloc WHERE indicateur_id=?", firstIndicator).get(0).get("id")).longValue();
+            db.execute("UPDATE serie_bloc SET nom=? WHERE id=?", "Éléments A", firstSeries);
+            db.insert("INSERT INTO bloc(critere_id,serie_id,niveau_id,texte) VALUES(?,?,?,?)",
+                    criterion, firstSeries, firstLevel, "Bloc A1\navec détail");
+            db.insert("INSERT INTO bloc(critere_id,serie_id,niveau_id,texte) VALUES(?,?,?,?)",
+                    criterion, firstSeries, secondLevel, "Bloc A2");
+            long secondSeries = db.insert(
+                    "INSERT INTO serie_bloc(indicateur_id,nom,ordre) VALUES(?,?,?)",
+                    firstIndicator, "Éléments B", 2);
+            db.insert("INSERT INTO bloc(critere_id,serie_id,niveau_id,texte) VALUES(?,?,?,?)",
+                    criterion, secondSeries, firstLevel, "Bloc B1");
+            long secondIndicator = db.insert(
+                    "INSERT INTO indicateur(critere_id,texte,ordre) VALUES(?,?,?)",
+                    criterion, "Justification", 2);
+            long thirdSeries = ((Number) db.query(
+                    "SELECT id FROM serie_bloc WHERE indicateur_id=?", secondIndicator).get(0).get("id")).longValue();
+            db.execute("UPDATE serie_bloc SET nom=? WHERE id=?", "Série justification", thirdSeries);
+            db.insert("INSERT INTO bloc(critere_id,serie_id,niveau_id,texte) VALUES(?,?,?,?)",
+                    criterion, thirdSeries, secondLevel, "Bloc J2");
+
+            Map<String, Object> evaluation = db.query(
+                    "SELECT * FROM evaluation WHERE id=?", sourceEvaluation).get(0);
+            Path file = new DocxExporter(db).exportEmptyGrid(evaluation, temp.resolve("hierarchie.docx"));
+            try (XWPFDocument document = new XWPFDocument(Files.newInputStream(file))) {
+                XWPFTable table = document.getTables().get(0);
+                assertEquals(4, table.getRows().size());
+                assertMergedCell(table.getRow(1).getCell(0), STMerge.RESTART);
+                assertMergedCell(table.getRow(2).getCell(0), STMerge.CONTINUE);
+                assertMergedCell(table.getRow(3).getCell(0), STMerge.CONTINUE);
+                assertMergedCell(table.getRow(1).getCell(2), STMerge.RESTART);
+                assertMergedCell(table.getRow(2).getCell(2), STMerge.CONTINUE);
+                assertMergedCell(table.getRow(3).getCell(2), STMerge.CONTINUE);
+                assertMergedCell(table.getRow(1).getCell(1), STMerge.RESTART);
+                assertMergedCell(table.getRow(2).getCell(1), STMerge.CONTINUE);
+                assertMergedCell(table.getRow(3).getCell(1), STMerge.RESTART);
+                assertMergedCell(table.getRow(1).getCell(5), STMerge.RESTART);
+                assertMergedCell(table.getRow(2).getCell(5), STMerge.CONTINUE);
+                assertMergedCell(table.getRow(3).getCell(5), STMerge.CONTINUE);
+            }
+            GridDocxImporter importer = new GridDocxImporter();
+            GridDocxImporter.Criterion imported = importer.read(file).criteria().get(0);
+            assertEquals("CRITERE", imported.pointsMode());
+            assertEquals(List.of("Analyse\ncritique", "Justification"),
+                    imported.indicators().stream().map(GridDocxImporter.Indicator::text).toList());
+            assertEquals(List.of("Série 1", "Série 2"),
+                    imported.indicators().get(0).series().stream()
+                            .map(GridDocxImporter.Series::name).toList());
+            assertEquals(List.of("Bloc A1\navec détail"), imported.indicators().get(0)
+                    .series().get(0).blocksByLevel().get(0));
+            assertEquals(List.of("Bloc J2"), imported.indicators().get(1)
+                    .series().get(0).blocksByLevel().get(1));
+
+            importer.importInto(db, targetEvaluation, importer.read(file), false);
+            long importedCriterion = ((Number) db.query(
+                    "SELECT id FROM critere WHERE evaluation_id=?", targetEvaluation).get(0).get("id")).longValue();
+            assertEquals("CRITERE", db.query(
+                    "SELECT mode_points FROM critere WHERE id=?", importedCriterion).get(0).get("mode_points"));
+            assertEquals(2, db.query(
+                    "SELECT id FROM indicateur WHERE critere_id=?", importedCriterion).size());
+            assertEquals(3, db.query("SELECT sb.id FROM serie_bloc sb JOIN indicateur i "
+                    + "ON i.id=sb.indicateur_id WHERE i.critere_id=?", importedCriterion).size());
+            assertEquals(4, db.query("SELECT id FROM bloc WHERE critere_id=?", importedCriterion).size());
+        }
+    }
+
+    @Test void importsPlainIndicatorRowsUnderAMergedCriterionCell() throws Exception {
+        Path file = temp.resolve("merged-criterion.docx");
+        try (XWPFDocument document = new XWPFDocument()) {
+            document.createParagraph().createRun().setText("Grille de correction — Exemple");
+            XWPFTable table = document.createTable(3, 5);
+            setCell(table.getRow(0), 0, "Critère");
+            setCell(table.getRow(0), 1, "Indicateur");
+            setCell(table.getRow(0), 2, "Points (obtenus / pondération)");
+            setCell(table.getRow(0), 3, "Niveau [0 – 10]");
+            setCell(table.getRow(0), 4, "Commentaire");
+            setCell(table.getRow(1), 0, "Analyse — Qualité");
+            setCell(table.getRow(1), 1, "Exactitude");
+            setCell(table.getRow(1), 2, "— / 25");
+            setCell(table.getRow(1), 3, "Réponse précise");
+            setCell(table.getRow(1), 4, "(-2) Justification manquante");
+            setVerticalMerge(table.getRow(1).getCell(0), true);
+            setCell(table.getRow(2), 1, "Clarté");
+            setCell(table.getRow(2), 3, "Réponse claire");
+            setVerticalMerge(table.getRow(2).getCell(0), false);
+            try (var output = Files.newOutputStream(file)) {
+                document.write(output);
+            }
+        }
+
+        GridDocxImporter.Criterion criterion = new GridDocxImporter().read(file).criteria().get(0);
+        assertEquals("Analyse", criterion.region());
+        assertEquals("Qualité", criterion.name());
+        assertEquals(25, criterion.weight());
+        assertEquals(List.of("Exactitude", "Clarté"),
+                criterion.indicators().stream().map(GridDocxImporter.Indicator::text).toList());
+        assertEquals(List.of("Réponse précise"),
+                criterion.indicators().get(0).series().get(0).blocksByLevel().get(0));
+        assertEquals(List.of("Réponse claire"),
+                criterion.indicators().get(1).series().get(0).blocksByLevel().get(0));
+        assertEquals(List.of(new GridDocxImporter.Comment("Justification manquante", 2)),
+                criterion.comments());
+    }
+
+    /** Vérifie le découpage des séries par ligne vide et le tiret comme bloc absent. */
+    @Test void importsSeriesSeparatedByBlankLinesAndHyphenAsEmptyBlock() throws Exception {
+        Path file = temp.resolve("series-in-columns.docx");
+        try (XWPFDocument document = new XWPFDocument()) {
+            XWPFTable table = document.createTable(2, 5);
+            setCell(table.getRow(0), 0, "Critère");
+            setCell(table.getRow(0), 1, "Indicateur");
+            setCell(table.getRow(0), 2, "Points");
+            setCell(table.getRow(0), 3, "Niveau 1");
+            setCell(table.getRow(0), 4, "Niveau 2");
+            setCell(table.getRow(1), 0, "Projet — Qualité");
+            setCell(table.getRow(1), 1, "Indicateur");
+            setCell(table.getRow(1), 2, "10");
+            setCell(table.getRow(1), 3, "Bloc série 1\n\nBloc série 2");
+            setCell(table.getRow(1), 4, "-\n\nBloc série 2 niveau 2");
+            try (var output = Files.newOutputStream(file)) {
+                document.write(output);
+            }
+        }
+
+        GridDocxImporter.Criterion criterion = new GridDocxImporter().read(file).criteria().get(0);
+        List<GridDocxImporter.Series> series = criterion.indicators().get(0).series();
+        assertEquals(List.of("Série 1", "Série 2"), series.stream()
+                .map(GridDocxImporter.Series::name).toList());
+        assertEquals(List.of(List.of("Bloc série 1"), List.of()), series.get(0).blocksByLevel());
+        assertEquals(List.of(List.of("Bloc série 2"), List.of("Bloc série 2 niveau 2")),
+                series.get(1).blocksByLevel());
+    }
+
+    /** Vérifie qu'une série peut ne contenir aucun bloc pour un niveau intermédiaire. */
+    @Test void docxRoundTripsSeriesWithMissingLevelBlocks() throws Exception {
+        try (Database db = new Database(temp.resolve("missing-level-blocks.db"), TEST_KEY)) {
+            long sourceEvaluation = evaluation(db, temp, temp);
+            long targetEvaluation = evaluation(db, temp, temp);
+            List<Long> levels = new java.util.ArrayList<>();
+            for (int level = 1; level <= 4; level++) {
+                levels.add(db.insert(
+                        "INSERT INTO niveau(evaluation_id,nom,minimum,maximum) VALUES(?,?,?,?)",
+                        sourceEvaluation, "Niveau " + level, (level - 1) * 10, level * 10 - 1));
+            }
+            long criterion = db.insert(
+                    "INSERT INTO critere(evaluation_id,region,nom,indicateur,ponderation) VALUES(?,?,?,?,?)",
+                    sourceEvaluation, "", "Critère", "Indicateur", 10);
+            long indicator = ((Number) db.query(
+                    "SELECT id FROM indicateur WHERE critere_id=?", criterion).get(0).get("id")).longValue();
+            long series = ((Number) db.query(
+                    "SELECT id FROM serie_bloc WHERE indicateur_id=?", indicator).get(0).get("id")).longValue();
+            for (int levelIndex : List.of(0, 1, 3)) {
+                db.insert("INSERT INTO bloc(critere_id,serie_id,niveau_id,texte) VALUES(?,?,?,?)",
+                        criterion, series, levels.get(levelIndex), "Bloc au niveau " + (levelIndex + 1));
+            }
+
+            Map<String, Object> evaluation = db.query(
+                    "SELECT * FROM evaluation WHERE id=?", sourceEvaluation).get(0);
+            Path file = new DocxExporter(db).exportEmptyGrid(evaluation, temp.resolve("niveaux-partiels.docx"));
+            GridDocxImporter importer = new GridDocxImporter();
+            GridDocxImporter.Criterion imported = importer.read(file).criteria().get(0);
+            assertEquals(List.of(List.of("Bloc au niveau 1"), List.of("Bloc au niveau 2"),
+                    List.of(), List.of("Bloc au niveau 4")),
+                    imported.indicators().get(0).series().get(0).blocksByLevel());
+
+            importer.importInto(db, targetEvaluation, importer.read(file), false);
+            long importedCriterion = ((Number) db.query(
+                    "SELECT id FROM critere WHERE evaluation_id=?", targetEvaluation).get(0).get("id")).longValue();
+            assertEquals(3, db.query("SELECT id FROM bloc WHERE critere_id=?", importedCriterion).size());
+            assertEquals(0, db.query("SELECT b.id FROM bloc b JOIN niveau n ON n.id=b.niveau_id "
+                    + "WHERE b.critere_id=? AND n.nom=?", importedCriterion, "Niveau 3").size());
+        }
+    }
+
+    /** Vérifie qu'une grille sans colonne de commentaires s'importe sans commentaire. */
+    @Test void docxImportsGridWithoutCommentColumn() throws Exception {
+        try (Database db = new Database(temp.resolve("optional-comments.db"), TEST_KEY)) {
+            long sourceEvaluation = evaluation(db, temp, temp);
+            long targetEvaluation = evaluation(db, temp, temp);
+            db.insert("INSERT INTO niveau(evaluation_id,nom,minimum,maximum) VALUES(?,?,?,?)",
+                    sourceEvaluation, "Niveau 1", 0, 10);
+            long criterion = db.insert(
+                    "INSERT INTO critere(evaluation_id,region,nom,indicateur,ponderation) VALUES(?,?,?,?,?)",
+                    sourceEvaluation, "", "Critère", "Indicateur", 10);
+            db.insert("INSERT INTO commentaire(critere_id,texte,perte) VALUES(?,?,?)",
+                    criterion, "Commentaire absent du document", 1);
+            Map<String, Object> evaluation = db.query(
+                    "SELECT * FROM evaluation WHERE id=?", sourceEvaluation).get(0);
+            Path exported = new DocxExporter(db).exportEmptyGrid(evaluation, temp.resolve("avec-commentaires.docx"));
+            Path withoutComments = temp.resolve("sans-colonne-commentaires.docx");
+            try (XWPFDocument document = new XWPFDocument(Files.newInputStream(exported))) {
+                for (XWPFTableRow row : document.getTables().get(0).getRows()) {
+                    row.removeCell(row.getTableCells().size() - 1);
+                }
+                try (var output = Files.newOutputStream(withoutComments)) {
+                    document.write(output);
+                }
+            }
+
+            GridDocxImporter importer = new GridDocxImporter();
+            GridDocxImporter.Grid grid = importer.read(withoutComments);
+            assertEquals(List.of("Niveau 1"), grid.levels().stream().map(GridDocxImporter.Level::name).toList());
+            assertTrue(grid.criteria().get(0).comments().isEmpty());
+            importer.importInto(db, targetEvaluation, grid, false);
+            assertEquals(0, db.query("SELECT cm.id FROM commentaire cm JOIN critere cr "
+                    + "ON cr.id=cm.critere_id WHERE cr.evaluation_id=?", targetEvaluation).size());
+        }
+    }
+
+    /** Vérifie l'import et le réexport d'une grille qualitative sans titre, plages ni commentaires. */
+    @Test void docxRoundTripsTitlelessQualitativeLevelsWithoutComments() throws Exception {
+        Path file = temp.resolve("grille-qualitative.docx");
+        try (XWPFDocument document = new XWPFDocument()) {
+            XWPFTable table = document.createTable(3, 5);
+            setCell(table.getRow(0), 0, "Critère");
+            setCell(table.getRow(0), 1, "Indicateur");
+            setCell(table.getRow(0), 2, "Points");
+            setCell(table.getRow(0), 3, "Réalisé");
+            setCell(table.getRow(0), 4, "En progression");
+            setCell(table.getRow(1), 0, "Projet — Qualité");
+            setCell(table.getRow(1), 1, "Exactitude");
+            setCell(table.getRow(1), 2, "10");
+            setCell(table.getRow(1), 3, "Réponse précise");
+            setCell(table.getRow(1), 4, "Réponse incomplète");
+            setVerticalMerge(table.getRow(1).getCell(0), true);
+            setCell(table.getRow(2), 0, "");
+            setCell(table.getRow(2), 1, "Clarté");
+            setCell(table.getRow(2), 2, "");
+            setCell(table.getRow(2), 3, "Réponse claire");
+            setCell(table.getRow(2), 4, "Réponse confuse");
+            setVerticalMerge(table.getRow(2).getCell(0), false);
+            try (var output = Files.newOutputStream(file)) {
+                document.write(output);
+            }
+        }
+
+        GridDocxImporter importer = new GridDocxImporter();
+        GridDocxImporter.Grid grid = importer.read(file);
+        assertEquals(List.of("Réalisé", "En progression"),
+                grid.levels().stream().map(GridDocxImporter.Level::name).toList());
+        assertTrue(grid.levels().stream().allMatch(level -> level.minimum() == null && level.maximum() == null));
+        assertEquals(List.of("Exactitude", "Clarté"),
+                grid.criteria().get(0).indicators().stream().map(GridDocxImporter.Indicator::text).toList());
+        assertTrue(grid.criteria().get(0).comments().isEmpty());
+        GridDocxImporter.Grid configured = importer.withLevelIntervals(grid, List.of(
+                new GridDocxImporter.Level("Réalisé", 5.0, 10.0),
+                new GridDocxImporter.Level("En progression", 0.0, 4.0)), true);
+        assertEquals(List.of("En progression", "Réalisé"),
+                configured.levels().stream().map(GridDocxImporter.Level::name).toList());
+        assertEquals(List.of(List.of("Réponse incomplète"), List.of("Réponse précise")),
+                configured.criteria().get(0).indicators().get(0).series().get(0).blocksByLevel());
+        assertThrows(IllegalArgumentException.class, () -> importer.withLevelIntervals(grid, List.of(
+                new GridDocxImporter.Level("Réalisé", 0.0, 5.0),
+                new GridDocxImporter.Level("En progression", 5.0, 10.0)), false));
+        try (Database db = new Database(temp.resolve("qualitative-grid.db"), TEST_KEY)) {
+            long evaluationId = evaluation(db, temp, temp);
+            importer.importInto(db, evaluationId, configured, false);
+            assertEquals(2, db.query("SELECT id FROM niveau WHERE evaluation_id=?", evaluationId).size());
+            assertEquals(1, db.query("SELECT id FROM critere WHERE evaluation_id=?", evaluationId).size());
+            assertEquals(4, db.query("SELECT id FROM bloc WHERE critere_id IN "
+                    + "(SELECT id FROM critere WHERE evaluation_id=?)", evaluationId).size());
+            Map<String, Object> evaluation = db.query(
+                    "SELECT * FROM evaluation WHERE id=?", evaluationId).get(0);
+            Path exported = new DocxExporter(db).exportEmptyGrid(evaluation, temp.resolve("qualitative-export.docx"));
+            GridDocxImporter.Grid roundTrip = importer.read(exported);
+            assertEquals(List.of("En progression", "Réalisé"),
+                    roundTrip.levels().stream().map(GridDocxImporter.Level::name).toList());
+        }
+    }
+
+    /** Vérifie qu'une erreur de format identifie l'en-tête de niveau fautif et le format attendu. */
+    @Test void docxImportExplainsInvalidLevelHeader() throws Exception {
+        Path file = temp.resolve("en-tete-niveau-invalide.docx");
+        try (XWPFDocument document = new XWPFDocument()) {
+            document.createParagraph().createRun().setText("Grille de correction — Test");
+            XWPFTable table = document.createTable(1, 4);
+            setCell(table.getRow(0), 0, "Critère");
+            setCell(table.getRow(0), 1, "Indicateur");
+            setCell(table.getRow(0), 2, "Points");
+            setCell(table.getRow(0), 3, "Réalisé [x – y]");
+            try (var output = Files.newOutputStream(file)) {
+                document.write(output);
+            }
+        }
+
+        IllegalArgumentException error = assertThrows(
+                IllegalArgumentException.class, () -> new GridDocxImporter().read(file));
+        assertTrue(error.getMessage().contains("Réalisé [x – y]"));
+        assertTrue(error.getMessage().contains("nom [minimum – maximum]"));
+    }
+
+    /** Vérifie qu'une grille sans en-têtes reconnus signale le format de colonnes attendu. */
+    @Test void docxImportExplainsInvalidHeaders() throws Exception {
+        Path file = temp.resolve("en-tetes-grille-invalides.docx");
+        try (XWPFDocument document = new XWPFDocument()) {
+            document.createTable(1, 1);
+            try (var output = Files.newOutputStream(file)) {
+                document.write(output);
+            }
+        }
+
+        IllegalArgumentException error = assertThrows(
+                IllegalArgumentException.class, () -> new GridDocxImporter().read(file));
+        assertTrue(error.getMessage().contains("En-têtes de grille invalides"));
+        assertTrue(error.getMessage().contains("Critère"));
+    }
+
+    /** Remplace le texte d'une cellule de tableau dans les tests DOCX. */
+    private static void setCell(XWPFTableRow row, int column, String text) {
+        row.getCell(column).setText(text);
+    }
+
+    /** Marque la cellule comme début ou continuation de fusion verticale pour les tests. */
+    private static void setVerticalMerge(XWPFTableCell cell, boolean first) {
+        CTTcPr properties = cell.getCTTc().isSetTcPr()
+                ? cell.getCTTc().getTcPr() : cell.getCTTc().addNewTcPr();
+        properties.addNewVMerge().setVal(first ? STMerge.RESTART : STMerge.CONTINUE);
+    }
+
+    /** Vérifie le marqueur de fusion verticale d'une cellule DOCX. */
+    private static void assertMergedCell(XWPFTableCell cell, STMerge.Enum expected) {
+        assertTrue(cell.getCTTc().getTcPr().isSetVMerge());
+        assertEquals(expected, cell.getCTTc().getTcPr().getVMerge().getVal());
     }
 }

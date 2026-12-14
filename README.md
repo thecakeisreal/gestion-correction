@@ -1,6 +1,6 @@
 # Gestion de correction
 
-![Version 1.0.1](https://img.shields.io/badge/version-1.0.1-blue)
+![Version 0.0.4](https://img.shields.io/badge/version-0.0.4-blue)
 [![Tests](https://github.com/thecakeisreal/gestion-correction/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/thecakeisreal/gestion-correction/actions/workflows/tests.yml)
 [![AI Generated](https://www.aihonestybadge.com/badges/ai-generated-small.svg)](https://www.aihonestybadge.com)
 
@@ -35,12 +35,17 @@ Pour créer et lancer le JAR avec ses dépendances, utilisez :
 
 ```powershell
 .\gradlew.bat jar
-java -jar .\build\libs\gestion-correction-0.0.3\gestion-correction-0.0.3.jar
+Set-Location .\build\libs\gestion-correction-0.0.3
+java -jar .\gestion-correction-0.0.3.jar
 ```
 
-Le JAR, son dossier `lib` de dépendances et un modèle `.env` sont placés dans `build\libs\gestion-correction-0.0.3`. Remplissez `DB_KEY` dans ce fichier avec une clé de 64 caractères hexadécimaux avant le premier lancement.
+Le JAR, son dossier `lib` de dépendances, un modèle `.env` et une copie chiffrée `correction-encrypted.db` de la base locale sont placés dans `build\libs\gestion-correction-0.0.3`. Remplissez `DB_KEY` dans `.env` avec la clé correspondante avant d'utiliser la copie. Cette base exportée est une sauvegarde; l'application continue d'utiliser la base sous `~/.gestion-correction`.
 
 La base est chiffrée, mais `.env` contient la clé en clair : protégez ce fichier et sauvegardez la clé séparément. Les copies et exports ne sont pas chiffrés. Une ancienne base est conservée **en clair** comme sauvegarde lors du premier lancement ; protégez-la également. Si l'initialisation est interrompue, vérifiez les bases et les sauvegardes avant de supprimer le fichier `correction-encrypted.migration` dans `~/.gestion-correction` pour réessayer.
+
+## Copies
+
+Une copie vide peut être ajoutée même si le dossier des copies n'est pas configuré. Dans ce cas, l'application enregistre la copie sans créer de dossier sur le disque; le dossier des copies peut être configuré ultérieurement dans « Dossiers ». Lors de l'importation des sous-dossiers, choisissez le format des noms parmi « Prénom Nom (DA) », « Nom, Prénom (DA) », « Prénom Nom » et « Nom, Prénom ». Les mots supplémentaires sont ajoutés au nom de famille. Un dossier qui ne correspond pas au format choisi est quand même importé, mais sans association de nom, prénom ou DA.
 
 ## Plagiat
 
@@ -48,7 +53,9 @@ Dans l'onglet de correction, cochez « Copie plagiée » pour attribuer zéro à
 
 ## Importer et exporter une grille
 
-Dans l'onglet « Grille », « Exporter une grille vide » crée un document DOCX contenant les niveaux, critères, pondérations, blocs et modèles de commentaires, sans notes ni sélections de copie. « Importer une grille » accepte ce format ainsi que les grilles DOCX exportées pour une copie; dans ce dernier cas, seuls les commentaires présents dans le document sont importés. Si l'évaluation contient déjà une grille, l'import demande confirmation et remplace les critères, niveaux, blocs, commentaires, sélections et notes associées. Les déductions de l'évaluation sont conservées. L'import est indisponible lorsque la grille est verrouillée.
+Dans l'onglet « Grille », « Exporter une grille vide » crée un document DOCX contenant les niveaux, critères, pondérations, blocs et modèles de commentaires, sans notes ni sélections de copie. « Importer une grille » accepte ce format ainsi que les grilles DOCX exportées pour une copie; dans ce dernier cas, seuls les commentaires présents dans le document sont importés. La colonne « Commentaire » est facultative. Les grilles qualitatives sans titre peuvent aussi être importées : les en-têtes de niveau peuvent être des noms seuls et la colonne « Points » peut contenir directement la pondération. La fenêtre d'importation demande les intervalles de chaque niveau et permet d'inverser leur ordre avec les blocs associés. Si l'évaluation contient déjà une grille, l'import demande confirmation et remplace les critères, niveaux, blocs, commentaires, sélections et notes associées. Le bouton « Réinitialiser la grille » supprime ces mêmes données après confirmation; dans les deux cas, les déductions de l'évaluation sont conservées. L'import et la réinitialisation sont indisponibles lorsque la grille est verrouillée.
+
+Un critère peut contenir plusieurs indicateurs et chaque indicateur une ou plusieurs séries de blocs. Une série peut ne pas avoir de bloc pour certains niveaux; une cellule vide, « — » ou un tiret simple « - » dans le DOCX indique cette absence. À l'import, plusieurs séries peuvent aussi être inscrites dans une même colonne de niveau, séparées par une ligne vide (double saut de ligne). Pendant la correction, les listes d'indicateurs et de séries gardent au moins trois éléments visibles; les boutons « Reculer » et « Avancer » parcourent les séries, puis passent à l'indicateur précédent ou suivant sans changer de critère. Un bloc peut être retenu par série. Le mode de saisie des points se règle pour chaque critère : directement sur le critère ou séparément sur chacun de ses indicateurs. En mode indicateur, leur somme ne peut pas dépasser la pondération du critère; le mode ne peut plus être changé après la saisie de points. À l'export, chaque série de blocs occupe une ligne, le texte de l'indicateur est fusionné sur ses séries et les cellules communes du critère sont fusionnées verticalement. Le DOCX n'affiche que le contenu utile à la lecture, sans les noms de série ni le mode de points; à la réimportation, les séries sont recréées avec des noms génériques et le mode par critère. Les anciennes grilles restent acceptées comme un indicateur et une série par défaut.
 
 ## Signaler un problème
 

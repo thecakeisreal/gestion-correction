@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Function;
 import java.security.SecureRandom;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -37,6 +38,29 @@ public final class CopyFileService {
         /** Protège l'instantané contre les modifications depuis l'appelant. */
         public FlattenPlan {
             snapshot = List.copyOf(snapshot);
+        }
+    }
+
+    /** Formats de nommage utilisés pour associer les noms de dossier aux champs de l'étudiant. */
+    public enum StudentNameFormat {
+        FIRST_LAST_WITH_DA("Prénom Nom (DA)", true, false),
+        LAST_FIRST_WITH_DA("Nom, Prénom (DA)", true, true),
+        FIRST_LAST("Prénom Nom", false, false),
+        LAST_FIRST("Nom, Prénom", false, true);
+
+        private final String label;
+        private final boolean withDa;
+        private final boolean commaSeparated;
+
+        StudentNameFormat(String label, boolean withDa, boolean commaSeparated) {
+            this.label = label;
+            this.withDa = withDa;
+            this.commaSeparated = commaSeparated;
+        }
+
+        @Override
+        public String toString() {
+            return label;
         }
     }
 
@@ -84,6 +108,23 @@ public final class CopyFileService {
      * @throws Exception si la lecture du dossier ou l'écriture en base échoue
      */
     public void scan(long evaluation, Path root) throws Exception {
+        scanFolders(evaluation, root, CopyFileService::studentIdentity);
+    }
+
+    /**
+     * Importe les sous-dossiers en appliquant le format d'identité choisi.
+     * @param evaluation identifiant de l'évaluation
+     * @param root dossier contenant les copies
+     * @param format format de nommage à appliquer
+     * @throws Exception si la lecture du dossier ou l'écriture en base échoue
+     */
+    public void scan(long evaluation, Path root, StudentNameFormat format) throws Exception {
+        Objects.requireNonNull(format, "Le format des noms doit être choisi.");
+        scanFolders(evaluation, root, folderName -> studentIdentity(folderName, format));
+    }
+
+    private void scanFolders(long evaluation, Path root, Function<String, StudentIdentity> identityParser)
+            throws Exception {
         try (Stream<Path> stream = Files.list(root)) {
             for (Path p : stream.filter(x -> Files.isDirectory(x, LinkOption.NOFOLLOW_LINKS)).sorted().toList()) {
                 String name = p.getFileName().toString();
@@ -93,7 +134,7 @@ public final class CopyFileService {
                         throw new IOException("Un dossier porte le nom original d'une copie anonymisée : " + p + ". Vérifiez les copies avant l'importation.");
                     continue;
                 }
-                StudentIdentity student = studentIdentity(name);
+                StudentIdentity student = identityParser.apply(name);
                 db.insert("INSERT INTO copie(evaluation_id,dossier,original,nom,prenom,da) VALUES(?,?,?,?,?,?)",
                         evaluation, name, name, student.nom(), student.prenom(), student.da());
             }
@@ -132,18 +173,46 @@ public final class CopyFileService {
                 : new StudentIdentity(parts[1].trim(), parts[0].trim(), da);
     }
 
+    private static StudentIdentity studentIdentity(String folderName, StudentNameFormat format) {
+        String identity = folderName.trim();
+        String da = "";
+        Matcher numberMatcher = STUDENT_NUMBER_SUFFIX.matcher(identity);
+        if (format.withDa) {
+            if (!numberMatcher.matches() || numberMatcher.group(2).isBlank()) return emptyIdentity();
+            identity = numberMatcher.group(1).trim();
+            da = numberMatcher.group(2).trim();
+        } else if (numberMatcher.matches()) {
+            return emptyIdentity();
+        }
+
+        if (format.commaSeparated) {
+            int comma = identity.indexOf(',');
+            if (comma <= 0 || comma != identity.lastIndexOf(',')) return emptyIdentity();
+            String nom = identity.substring(0, comma).trim();
+            String[] firstNames = identity.substring(comma + 1).trim().split("\\s+");
+            if (nom.isBlank() || firstNames[0].isBlank()) return emptyIdentity();
+            if (firstNames.length > 1) {
+                nom += " " + String.join(" ", java.util.Arrays.copyOfRange(firstNames, 1, firstNames.length));
+            }
+            return new StudentIdentity(nom, firstNames[0], da);
+        }
+
+        if (identity.contains(",")) return emptyIdentity();
+        String[] names = identity.split("\\s+");
+        if (names.length < 2 || names[0].isBlank()) return emptyIdentity();
+        return new StudentIdentity(String.join(" ", java.util.Arrays.copyOfRange(names, 1, names.length)),
+                names[0], da);
+    }
+
+    private static StudentIdentity emptyIdentity() {
+        return new StudentIdentity("", "", "");
+    }
+
     /** Crée un dossier de copie vide et son entrée de base de données. */
     public long createEmptyCopy(long evaluation, Path root, String nom, String prenom) throws Exception {
-        if (nom == null || nom.isBlank() || prenom == null || prenom.isBlank()) {
-            throw new IllegalArgumentException("Le nom et le prénom sont obligatoires.");
-        }
-        String studentName = nom.trim();
-        String studentFirstName = prenom.trim();
-        String folderName = studentName + ", " + studentFirstName;
-        if (folderName.matches(".*[<>:\"/\\\\|?*\\p{Cntrl}].*") || folderName.endsWith(".")
-                || folderName.endsWith(" ")) {
-            throw new IllegalArgumentException("Le nom ou le prénom contient un caractère interdit dans un nom de dossier Windows.");
-        }
+        String studentName = requiredStudentName(nom, "nom");
+        String studentFirstName = requiredStudentName(prenom, "prénom");
+        String folderName = copyFolderName(studentName, studentFirstName);
         Path copiesRoot = directory(root.toString());
         Path folder = child(copiesRoot, folderName);
         Files.createDirectory(folder);
@@ -158,6 +227,34 @@ public final class CopyFileService {
             }
             throw failure;
         }
+    }
+
+    /** Enregistre une copie vide sans créer de dossier physique. */
+    public long createEmptyCopyWithoutFolder(long evaluation, String nom, String prenom) throws Exception {
+        String studentName = requiredStudentName(nom, "nom");
+        String studentFirstName = requiredStudentName(prenom, "prénom");
+        String folderName = copyFolderName(studentName, studentFirstName);
+        return db.insert("INSERT INTO copie(evaluation_id,dossier,original,nom,prenom) VALUES(?,?,?,?,?)",
+                evaluation, folderName, folderName, studentName, studentFirstName);
+    }
+
+    /** Exige un nom d'élève non vide et le normalise pour les données persistées. */
+    private static String requiredStudentName(String value, String field) {
+        if (value == null || value.isBlank()) {
+            throw new IllegalArgumentException("Le nom et le prénom sont obligatoires.");
+        }
+        return value.trim();
+    }
+
+    /** Construit un nom de dossier valide sans créer le dossier correspondant. */
+    private static String copyFolderName(String nom, String prenom) {
+        String folderName = nom + ", " + prenom;
+        if (folderName.matches(".*[<>:\"/\\\\|?*\\p{Cntrl}].*") || folderName.endsWith(".")
+                || folderName.endsWith(" ")) {
+            throw new IllegalArgumentException(
+                    "Le nom ou le prénom contient un caractère interdit dans un nom de dossier Windows.");
+        }
+        return folderName;
     }
 
     /**

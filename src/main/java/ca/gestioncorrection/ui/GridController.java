@@ -8,6 +8,7 @@ import javafx.beans.binding.BooleanBinding;
 import javafx.beans.property.SimpleBooleanProperty;
 import javafx.fxml.FXML;
 import javafx.scene.control.Button;
+import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListView;
 import javafx.stage.FileChooser;
@@ -28,12 +29,21 @@ import java.util.Optional;
  */
 public class GridController extends ViewSupport {
     @FXML private ListView<Row> criteria;
+    @FXML private ListView<Row> indicators;
+    @FXML private ListView<Row> blockSeries;
     @FXML private ListView<Row> levels;
     @FXML private ListView<Row> blocks;
+    @FXML private ComboBox<String> pointsMode;
     @FXML private Label totalPoints;
     @FXML private Button addCriterionButton;
     @FXML private Button modifyCriterionButton;
     @FXML private Button deleteCriterionButton;
+    @FXML private Button addIndicatorButton;
+    @FXML private Button modifyIndicatorButton;
+    @FXML private Button deleteIndicatorButton;
+    @FXML private Button addSeriesButton;
+    @FXML private Button modifySeriesButton;
+    @FXML private Button deleteSeriesButton;
     @FXML private Button addLevelButton;
     @FXML private Button modifyLevelButton;
     @FXML private Button deleteLevelButton;
@@ -43,7 +53,9 @@ public class GridController extends ViewSupport {
     @FXML private Button gridLockButton;
     @FXML private Button importGridButton;
     @FXML private Button exportEmptyGridButton;
+    @FXML private Button resetGridButton;
     private final SimpleBooleanProperty gridLocked = new SimpleBooleanProperty();
+    private boolean loadingPointsMode;
 
     /** Crée le contrôleur instancié par le chargeur FXML. */
     public GridController() {}
@@ -53,32 +65,59 @@ public class GridController extends ViewSupport {
     void configure(MainController main, Database db, Stage stage) {
         super.configure(main, db, stage);
         wrapRows(criteria);
+        wrapRows(indicators);
+        wrapRows(blockSeries);
         wrapRows(levels);
         wrapRows(blocks);
+        pointsMode.getItems().setAll("Par critère", "Par indicateur");
         BooleanBinding noEvaluation = main.evaluationProperty().isNull();
         BooleanBinding noCriterion = criteria.getSelectionModel().selectedItemProperty().isNull();
+        BooleanBinding noIndicator = indicators.getSelectionModel().selectedItemProperty().isNull();
+        BooleanBinding noSeries = blockSeries.getSelectionModel().selectedItemProperty().isNull();
         BooleanBinding noLevel = levels.getSelectionModel().selectedItemProperty().isNull();
         BooleanBinding noBlock = blocks.getSelectionModel().selectedItemProperty().isNull();
+        BooleanBinding noGrid = Bindings.isEmpty(criteria.getItems()).and(Bindings.isEmpty(levels.getItems()));
         BooleanBinding gridReadOnly = noEvaluation.or(gridLocked);
         criteria.disableProperty().bind(noEvaluation);
+        indicators.disableProperty().bind(noEvaluation.or(noCriterion));
+        blockSeries.disableProperty().bind(noEvaluation.or(noIndicator));
         levels.disableProperty().bind(noEvaluation);
+        pointsMode.disableProperty().bind(noEvaluation.or(gridLocked).or(noCriterion));
         addCriterionButton.disableProperty().bind(gridReadOnly);
         addLevelButton.disableProperty().bind(gridReadOnly);
         modifyCriterionButton.disableProperty().bind(gridReadOnly.or(noCriterion));
         deleteCriterionButton.disableProperty().bind(gridReadOnly.or(noCriterion));
+        addIndicatorButton.disableProperty().bind(gridReadOnly.or(noCriterion));
+        modifyIndicatorButton.disableProperty().bind(gridReadOnly.or(noCriterion).or(noIndicator));
+        deleteIndicatorButton.disableProperty().bind(gridReadOnly.or(noCriterion).or(noIndicator));
+        addSeriesButton.disableProperty().bind(gridReadOnly.or(noIndicator));
+        modifySeriesButton.disableProperty().bind(gridReadOnly.or(noSeries));
+        deleteSeriesButton.disableProperty().bind(gridReadOnly.or(noSeries));
         modifyLevelButton.disableProperty().bind(gridReadOnly.or(noLevel));
         deleteLevelButton.disableProperty().bind(gridReadOnly.or(noLevel));
-        blocks.disableProperty().bind(noEvaluation.or(noCriterion));
-        addBlockButton.disableProperty().bind(gridReadOnly.or(noCriterion));
-        modifyBlockButton.disableProperty().bind(gridReadOnly.or(noCriterion).or(noBlock));
-        resetBlocksButton.disableProperty().bind(gridReadOnly.or(noCriterion).or(Bindings.isEmpty(blocks.getItems())));
+        blocks.disableProperty().bind(noEvaluation.or(noSeries));
+        addBlockButton.disableProperty().bind(gridReadOnly.or(noSeries));
+        modifyBlockButton.disableProperty().bind(gridReadOnly.or(noSeries).or(noBlock));
+        resetBlocksButton.disableProperty().bind(gridReadOnly.or(noSeries).or(Bindings.isEmpty(blocks.getItems())));
         gridLockButton.disableProperty().bind(noEvaluation);
         importGridButton.disableProperty().bind(noEvaluation.or(gridLocked));
         exportEmptyGridButton.disableProperty().bind(noEvaluation);
+        resetGridButton.disableProperty().bind(noEvaluation.or(gridLocked).or(noGrid));
         gridLockButton.textProperty().bind(Bindings.when(gridLocked)
                 .then("Déverrouiller la grille").otherwise("Verrouiller la grille"));
         criteria.getSelectionModel().selectedItemProperty().addListener((observable, oldValue, newValue) -> {
+            if (!main.isLoading()) safe(this::loadIndicators);
+        });
+        indicators.getSelectionModel().selectedItemProperty().addListener((observable, oldValue, newValue) -> {
+            if (!main.isLoading()) safe(this::loadSeries);
+        });
+        blockSeries.getSelectionModel().selectedItemProperty().addListener((observable, oldValue, newValue) -> {
             if (!main.isLoading()) safe(this::loadBlocks);
+        });
+        pointsMode.valueProperty().addListener((observable, oldValue, newValue) -> {
+            if (!loadingPointsMode && !main.isLoading() && newValue != null) {
+                safe(() -> changePointsMode(oldValue, newValue));
+            }
         });
     }
 
@@ -88,8 +127,11 @@ public class GridController extends ViewSupport {
             gridLocked.set(false);
             totalPoints.setText("Total des points : 0");
             criteria.getItems().clear();
+            indicators.getItems().clear();
+            blockSeries.getItems().clear();
             levels.getItems().clear();
             blocks.getItems().clear();
+            pointsMode.getSelectionModel().clearSelection();
             return;
         }
         long evaluation = main.evaluationId();
@@ -99,25 +141,69 @@ public class GridController extends ViewSupport {
                 "SELECT COALESCE(SUM(ponderation),0) total FROM critere WHERE evaluation_id=?", evaluation)
                 .get(0).get("total")).doubleValue();
         totalPoints.setText("Total des points : " + formatNumber(total));
-        setRows(criteria, rows("SELECT * FROM critere WHERE evaluation_id=? ORDER BY region,id",
+        setRows(criteria, rows("SELECT c.*,(SELECT COUNT(*) FROM indicateur i WHERE i.critere_id=c.id) "
+                        + "indicator_count FROM critere c WHERE c.evaluation_id=? ORDER BY c.region,c.id",
                 row -> (text(row, "region").isBlank() ? "" : text(row, "region") + " — ")
-                        + text(row, "nom") + "\nIndicateurs : " + text(row, "indicateur")
+                        + text(row, "nom") + "\nIndicateurs : " + number(row, "indicator_count")
                         + "\nPondération : " + formatNumber(row.get("ponderation")), evaluation));
         setRows(levels, rows("SELECT * FROM niveau WHERE evaluation_id=? ORDER BY minimum,id",
-                row -> text(row, "nom") + " — " + formatNumber(row.get("minimum")) + " – "
-                        + formatNumber(row.get("maximum")), evaluation));
+                row -> row.get("minimum") == null || row.get("maximum") == null
+                        ? text(row, "nom")
+                        : text(row, "nom") + " — " + formatNumber(row.get("minimum")) + " – "
+                                + formatNumber(row.get("maximum")), evaluation));
+        loadIndicators();
     }
 
-    /** Charge tous les blocs du critère sélectionné et indique leur niveau. */
-    void loadBlocks() throws Exception {
+    /** Charge les indicateurs du critère sélectionné et le mode de saisie des points. */
+    private void loadIndicators() throws Exception {
         Row criterion = criteria.getSelectionModel().getSelectedItem();
         if (criterion == null) {
+            indicators.getItems().clear();
+            blockSeries.getItems().clear();
+            blocks.getItems().clear();
+            return;
+        }
+        setRows(indicators, rows("SELECT * FROM indicateur WHERE critere_id=? ORDER BY ordre,id",
+                row -> text(row, "texte"), criterion.id()));
+        if (indicators.getSelectionModel().getSelectedItem() == null && !indicators.getItems().isEmpty()) {
+            indicators.getSelectionModel().selectFirst();
+        }
+        loadingPointsMode = true;
+        try {
+            pointsMode.setValue("INDICATEUR".equals(text(criterion.data(), "mode_points"))
+                    ? "Par indicateur" : "Par critère");
+        } finally {
+            loadingPointsMode = false;
+        }
+        loadSeries();
+    }
+
+    /** Charge les séries définies pour l'indicateur sélectionné. */
+    private void loadSeries() throws Exception {
+        Row indicator = indicators.getSelectionModel().getSelectedItem();
+        if (indicator == null) {
+            blockSeries.getItems().clear();
+            blocks.getItems().clear();
+            return;
+        }
+        setRows(blockSeries, rows("SELECT * FROM serie_bloc WHERE indicateur_id=? ORDER BY ordre,id",
+                row -> text(row, "nom"), indicator.id()));
+        if (blockSeries.getSelectionModel().getSelectedItem() == null && !blockSeries.getItems().isEmpty()) {
+            blockSeries.getSelectionModel().selectFirst();
+        }
+        loadBlocks();
+    }
+
+    /** Charge les blocs de la série sélectionnée et indique leur niveau. */
+    void loadBlocks() throws Exception {
+        Row series = blockSeries.getSelectionModel().getSelectedItem();
+        if (series == null) {
             blocks.getItems().clear();
             return;
         }
         setRows(blocks, rows("SELECT b.*,n.nom niveau,n.minimum FROM bloc b "
-                        + "JOIN niveau n ON n.id=b.niveau_id WHERE b.critere_id=? ORDER BY n.minimum,n.id,b.id",
-                row -> text(row, "niveau") + " — " + text(row, "texte"), criterion.id()));
+                        + "JOIN niveau n ON n.id=b.niveau_id WHERE b.serie_id=? ORDER BY n.minimum,n.id,b.id",
+                row -> text(row, "niveau") + " — " + text(row, "texte"), series.id()));
     }
 
     /** Ouvre le formulaire de création d'un critère. */
@@ -126,17 +212,29 @@ public class GridController extends ViewSupport {
     @FXML private void modifyCriterion() { safe(() -> editCriterion(true)); }
     /** Supprime le critère sélectionné et ses données liées après confirmation. */
     @FXML private void deleteCriterion() { safe(this::removeCriterion); }
+    /** Ouvre le formulaire de création d'un indicateur. */
+    @FXML private void addIndicator() { safe(() -> editIndicator(false)); }
+    /** Ouvre le formulaire de modification de l'indicateur sélectionné. */
+    @FXML private void modifyIndicator() { safe(() -> editIndicator(true)); }
+    /** Supprime l'indicateur sélectionné, ses séries et leurs blocs. */
+    @FXML private void deleteIndicator() { safe(this::removeIndicator); }
+    /** Crée une série de blocs pour l'indicateur sélectionné. */
+    @FXML private void addSeries() { safe(() -> editSeries(false)); }
+    /** Modifie le nom de la série sélectionnée. */
+    @FXML private void modifySeries() { safe(() -> editSeries(true)); }
+    /** Supprime la série sélectionnée et ses blocs. */
+    @FXML private void deleteSeries() { safe(this::removeSeries); }
     /** Ouvre le formulaire de création d'un niveau. */
     @FXML private void addLevel() { safe(() -> editLevel(false)); }
     /** Ouvre le formulaire de modification du niveau sélectionné. */
     @FXML private void modifyLevel() { safe(() -> editLevel(true)); }
     /** Supprime le niveau sélectionné et ses blocs liés après confirmation. */
     @FXML private void deleteLevel() { safe(this::removeLevel); }
-    /** Ouvre un formulaire unique pour saisir les descriptions de tous les niveaux du critère. */
+    /** Ouvre un formulaire unique pour saisir les descriptions de tous les niveaux de la série. */
     @FXML private void addBlock() { safe(this::editBlocks); }
     /** Ouvre le formulaire de modification du bloc sélectionné. */
     @FXML private void modifyBlock() { safe(this::editBlock); }
-    /** Supprime tous les blocs du critère sélectionné après confirmation. */
+    /** Supprime tous les blocs de la série sélectionnée après confirmation. */
     @FXML private void resetBlocks() { safe(this::deleteBlocks); }
     /** Verrouille ou déverrouille les modifications de la grille de l'évaluation courante. */
     @FXML private void toggleGridLock() { safe(this::toggleLock); }
@@ -144,18 +242,35 @@ public class GridController extends ViewSupport {
     @FXML private void importGrid() { safe(this::chooseAndImportGrid); }
     /** Exporte un modèle DOCX sans sélections ni notes propres à une copie. */
     @FXML private void exportEmptyGrid() { safe(this::chooseAndExportEmptyGrid); }
+    /** Supprime la grille et ses données de correction après confirmation. */
+    @FXML private void resetGrid() { safe(this::clearGrid); }
 
-    /** Choisit un document, le valide, puis remplace la grille de l'évaluation courante. */
+    /** Confirme puis supprime les critères, niveaux et corrections de l'évaluation courante. */
+    private void clearGrid() throws Exception {
+        long evaluation = main.evaluationId();
+        if (gridLocked.get()) {
+            throw new IllegalStateException("Déverrouillez la grille avant de la réinitialiser.");
+        }
+        if (!confirm("Réinitialiser la grille",
+                "Tous les critères, niveaux, blocs, commentaires, sélections et notes associées seront supprimés. "
+                        + "Les déductions resteront intactes. Continuer ?")) {
+            return;
+        }
+        new GridDocxImporter().resetGrid(db, evaluation);
+        main.refreshAll();
+        info("Grille réinitialisée.");
+    }
+
+    /** Configure les intervalles des niveaux puis remplace la grille de l'évaluation courante. */
     private void chooseAndImportGrid() throws Exception {
         long evaluation = main.evaluationId();
         if (gridLocked.get()) {
             throw new IllegalStateException("Déverrouillez la grille avant d'en importer une autre.");
         }
-        FileChooser chooser = docxChooser("Importer une grille");
-        File selected = chooser.showOpenDialog(stage);
-        if (selected == null) return;
         GridDocxImporter importer = new GridDocxImporter();
-        GridDocxImporter.Grid imported = importer.read(selected.toPath());
+        Optional<GridDocxImporter.Grid> selection = new GridImportDialog(stage, importer).showAndWait();
+        if (selection.isEmpty()) return;
+        GridDocxImporter.Grid imported = selection.get();
         boolean hasExistingGrid = !db.query(
                 "SELECT 1 FROM critere WHERE evaluation_id=? UNION ALL "
                         + "SELECT 1 FROM niveau WHERE evaluation_id=? LIMIT 1",
@@ -209,11 +324,14 @@ public class GridController extends ViewSupport {
         Row selected = criteria.getSelectionModel().getSelectedItem();
         if (edit) id(selected, "Sélectionnez un critère.");
         Map<String, Object> existing = edit ? selected.data() : Map.of();
+        String oldIndicator = edit ? db.query(
+                "SELECT texte FROM indicateur WHERE critere_id=? ORDER BY ordre,id LIMIT 1", selected.id())
+                .stream().findFirst().map(row -> text(row, "texte")).orElse(text(existing, "indicateur")) : "";
         Optional<List<String>> fields = form(edit ? "Modifier le critère" : "Ajouter un critère",
                 new String[]{"Région (facultative)", "Critère d'évaluation", "Indicateur", "Pondération"},
                 values -> notBlank(values.get(1)) && notBlank(values.get(2)) && validDecimal(values.get(3), true),
                 "Le critère et l'indicateur sont obligatoires ; la pondération doit être un nombre positif ou nul.",
-                text(existing, "region"), text(existing, "nom"), text(existing, "indicateur"),
+                text(existing, "region"), text(existing, "nom"), oldIndicator,
                 edit ? text(existing, "ponderation") : "0");
         if (fields.isEmpty()) return;
 
@@ -231,6 +349,9 @@ public class GridController extends ViewSupport {
             }
             db.execute("UPDATE critere SET region=?,nom=?,indicateur=?,ponderation=? WHERE id=?",
                     region, name, indicator, weight, selected.id());
+            db.execute("UPDATE indicateur SET texte=? WHERE id=(SELECT id FROM indicateur "
+                            + "WHERE critere_id=? ORDER BY ordre,id LIMIT 1)",
+                    indicator, selected.id());
             criterionId = selected.id();
         } else {
             criterionId = db.insert("INSERT INTO critere(evaluation_id,region,nom,indicateur,ponderation) VALUES(?,?,?,?,?)",
@@ -244,42 +365,192 @@ public class GridController extends ViewSupport {
         }
     }
 
-    /** Crée ou modifie un niveau après validation de sa plage. */
+    /** Crée ou modifie un indicateur du critère sélectionné. */
+    private void editIndicator(boolean edit) throws Exception {
+        Row criterion = criteria.getSelectionModel().getSelectedItem();
+        id(criterion, "Sélectionnez un critère.");
+        Row selected = indicators.getSelectionModel().getSelectedItem();
+        if (edit) id(selected, "Sélectionnez un indicateur.");
+        Optional<List<String>> fields = form(edit ? "Modifier l'indicateur" : "Ajouter un indicateur",
+                new String[]{"Texte de l'indicateur"}, values -> notBlank(values.get(0)),
+                "Le texte de l'indicateur est obligatoire.",
+                edit ? text(selected.data(), "texte") : "");
+        if (fields.isEmpty()) return;
+        String indicatorText = required(fields.get().get(0), "Le texte");
+        long indicatorId;
+        if (edit) {
+            db.execute("UPDATE indicateur SET texte=? WHERE id=? AND critere_id=?",
+                    indicatorText, selected.id(), criterion.id());
+            db.execute("UPDATE critere SET indicateur=? WHERE id=? AND EXISTS "
+                            + "(SELECT 1 FROM indicateur WHERE id=? AND ordre=(SELECT MIN(ordre) "
+                            + "FROM indicateur WHERE critere_id=?))",
+                    indicatorText, criterion.id(), selected.id(), criterion.id());
+            indicatorId = selected.id();
+        } else {
+            long order = db.query("SELECT COALESCE(MAX(ordre),0)+1 ordre FROM indicateur WHERE critere_id=?",
+                    criterion.id()).stream().mapToLong(row -> number(row, "ordre")).findFirst().orElse(1);
+            indicatorId = db.insert("INSERT INTO indicateur(critere_id,texte,ordre) VALUES(?,?,?)",
+                    criterion.id(), indicatorText, order);
+        }
+        main.refreshAll();
+        selectRow(indicators, indicatorId);
+    }
+
+    /** Modifie le nom d'une série ou en crée une nouvelle pour l'indicateur sélectionné. */
+    private void editSeries(boolean edit) throws Exception {
+        Row indicator = indicators.getSelectionModel().getSelectedItem();
+        id(indicator, "Sélectionnez un indicateur.");
+        Row selected = blockSeries.getSelectionModel().getSelectedItem();
+        if (edit) id(selected, "Sélectionnez une série.");
+        Optional<List<String>> fields = form(edit ? "Modifier la série de blocs" : "Ajouter une série de blocs",
+                new String[]{"Nom de la série"}, values -> notBlank(values.get(0)),
+                "Le nom de la série est obligatoire.", edit ? text(selected.data(), "nom") : "");
+        if (fields.isEmpty()) return;
+        String name = required(fields.get().get(0), "Le nom");
+        long seriesId;
+        if (edit) {
+            db.execute("UPDATE serie_bloc SET nom=? WHERE id=? AND indicateur_id=?",
+                    name, selected.id(), indicator.id());
+            seriesId = selected.id();
+        } else {
+            long order = db.query("SELECT COALESCE(MAX(ordre),0)+1 ordre FROM serie_bloc WHERE indicateur_id=?",
+                    indicator.id()).stream().mapToLong(row -> number(row, "ordre")).findFirst().orElse(1);
+            seriesId = db.insert("INSERT INTO serie_bloc(indicateur_id,nom,ordre) VALUES(?,?,?)",
+                    indicator.id(), name, order);
+        }
+        main.refreshAll();
+        selectRow(blockSeries, seriesId);
+    }
+
+    /** Empêche de basculer le mode de points après toute saisie associée au critère. */
+    private void changePointsMode(String oldValue, String newValue) throws Exception {
+        Row criterion = criteria.getSelectionModel().getSelectedItem();
+        if (criterion == null) return;
+        long evaluation = main.evaluationId();
+        boolean hasPoints = !db.query("SELECT 1 FROM note n JOIN copie cp ON cp.id=n.copie_id "
+                        + "WHERE cp.evaluation_id=? AND (n.cible=? OR n.cible IN "
+                        + "(SELECT 'I:'||id FROM indicateur WHERE critere_id=?)) LIMIT 1",
+                evaluation, "C:" + criterion.id(), criterion.id()).isEmpty();
+        if (hasPoints) {
+            loadingPointsMode = true;
+            try {
+                pointsMode.setValue(oldValue);
+            } finally {
+                loadingPointsMode = false;
+            }
+            info("Le mode de saisie ne peut pas être modifié après la saisie de points pour ce critère.");
+            return;
+        }
+        db.execute("UPDATE critere SET mode_points=? WHERE id=?",
+                "Par indicateur".equals(newValue) ? "INDICATEUR" : "CRITERE", criterion.id());
+        main.refreshAll();
+    }
+
+    /** Supprime une série de blocs, ses blocs et les sélections correspondantes. */
+    private void removeSeries() throws Exception {
+        Row selected = blockSeries.getSelectionModel().getSelectedItem();
+        long series = id(selected, "Sélectionnez une série.");
+        Row indicator = indicators.getSelectionModel().getSelectedItem();
+        if (number(db.query("SELECT COUNT(*) count FROM serie_bloc WHERE indicateur_id=?",
+                indicator.id()).get(0), "count") <= 1) {
+            throw new IllegalArgumentException("Un indicateur doit conserver au moins une série de blocs.");
+        }
+        if (!confirm("Supprimer la série",
+                "La série « " + text(selected.data(), "nom") + " », ses blocs et leurs sélections seront supprimés. Continuer ?")) {
+            return;
+        }
+        transaction(() -> {
+            deleteBlocksAndDependents("SELECT id FROM bloc WHERE serie_id=?", series);
+            db.execute("DELETE FROM serie_bloc WHERE id=? AND indicateur_id=?", series, indicator.id());
+        });
+        main.refreshAll();
+    }
+
+    /** Supprime un indicateur et ses séries sans retirer les commentaires du critère. */
+    private void removeIndicator() throws Exception {
+        Row selected = indicators.getSelectionModel().getSelectedItem();
+        long indicator = id(selected, "Sélectionnez un indicateur.");
+        Row criterion = criteria.getSelectionModel().getSelectedItem();
+        if (number(db.query("SELECT COUNT(*) count FROM indicateur WHERE critere_id=?",
+                criterion.id()).get(0), "count") <= 1) {
+            throw new IllegalArgumentException("Un critère doit conserver au moins un indicateur.");
+        }
+        if (!confirm("Supprimer l'indicateur",
+                "L'indicateur « " + text(selected.data(), "texte")
+                        + " », ses séries, blocs et sélections seront supprimés. Continuer ?")) {
+            return;
+        }
+        transaction(() -> {
+            db.execute("DELETE FROM note WHERE cible=? AND copie_id IN "
+                    + "(SELECT id FROM copie WHERE evaluation_id=?)", "I:" + indicator, main.evaluationId());
+            for (Map<String, Object> series : db.query(
+                    "SELECT id FROM serie_bloc WHERE indicateur_id=?", indicator)) {
+                long seriesId = number(series, "id");
+                deleteBlocksAndDependents("SELECT id FROM bloc WHERE serie_id=?", seriesId);
+            }
+            db.execute("DELETE FROM serie_bloc WHERE indicateur_id=?", indicator);
+            db.execute("DELETE FROM indicateur WHERE id=? AND critere_id=?", indicator, criterion.id());
+            String first = db.query("SELECT texte FROM indicateur WHERE critere_id=? ORDER BY ordre,id LIMIT 1",
+                    criterion.id()).stream().findFirst().map(row -> text(row, "texte")).orElse("");
+            db.execute("UPDATE critere SET indicateur=? WHERE id=?", first, criterion.id());
+        });
+        main.refreshAll();
+    }
+
+    /** Sélectionne une ligne rechargée à partir de son identifiant, si elle existe encore. */
+    private static void selectRow(ListView<Row> list, long id) {
+        list.getItems().stream().filter(row -> row.id() == id).findFirst()
+                .ifPresent(list.getSelectionModel()::select);
+    }
+
+    /** Crée ou modifie un niveau avec une plage facultative. */
     private void editLevel(boolean edit) throws Exception {
         long evaluation = main.evaluationId();
         Row selected = levels.getSelectionModel().getSelectedItem();
         if (edit) id(selected, "Sélectionnez un niveau.");
         Map<String, Object> existing = edit ? selected.data() : Map.of();
         Optional<List<String>> fields = form(edit ? "Modifier le niveau" : "Ajouter un niveau",
-                new String[]{"Nom", "Minimum inclus", "Maximum inclus"},
+                new String[]{"Nom", "Minimum inclus (facultatif)", "Maximum inclus (facultatif)"},
                 values -> validLevel(values, edit ? selected : null),
-                "Le nom et une plage numérique valide, sans chevauchement avec un autre niveau, sont obligatoires.",
+                "Saisissez un nom et laissez les deux bornes vides, ou fournissez une plage numérique valide "
+                        + "sans chevauchement.",
                 text(existing, "nom"), text(existing, "minimum"), text(existing, "maximum"));
         if (fields.isEmpty()) return;
 
         List<String> values = fields.get();
         db.saveLevel(evaluation, edit ? selected.id() : null, required(values.get(0), "Le nom"),
-                decimal(values.get(1), false), decimal(values.get(2), false));
+                values.get(1).isBlank() ? null : decimal(values.get(1), false),
+                values.get(2).isBlank() ? null : decimal(values.get(2), false));
         main.refreshAll();
     }
 
     /** Vérifie les bornes inclusives et leur absence de chevauchement avec les autres niveaux. */
     private boolean validLevel(List<String> values, Row editedLevel) {
-        if (!notBlank(values.get(0)) || !validDecimal(values.get(1), false) || !validDecimal(values.get(2), false)) {
+        if (!notBlank(values.get(0))) {
             return false;
         }
+        boolean minimumBlank = values.get(1).isBlank();
+        boolean maximumBlank = values.get(2).isBlank();
+        if (minimumBlank != maximumBlank) return false;
+        if (minimumBlank) return true;
+        if (!validDecimal(values.get(1), false) || !validDecimal(values.get(2), false)) return false;
         double minimum = decimal(values.get(1), false);
         double maximum = decimal(values.get(2), false);
         if (minimum > maximum) return false;
         return levels.getItems().stream()
                 .filter(level -> editedLevel == null || level.id() != editedLevel.id())
-                .noneMatch(level -> ((Number) level.data().get("minimum")).doubleValue() <= maximum
-                        && ((Number) level.data().get("maximum")).doubleValue() >= minimum);
+                .noneMatch(level -> {
+                    Object otherMinimum = level.data().get("minimum");
+                    Object otherMaximum = level.data().get("maximum");
+                    return otherMinimum instanceof Number min && otherMaximum instanceof Number max
+                            && min.doubleValue() <= maximum && max.doubleValue() >= minimum;
+                });
     }
 
     /** Ajoute les blocs saisis, avec un bloc par ligne dans le champ de chaque niveau. */
     private void editBlocks() throws Exception {
         long criterion = id(criteria.getSelectionModel().getSelectedItem(), "Sélectionnez un critère.");
+        long series = id(blockSeries.getSelectionModel().getSelectedItem(), "Sélectionnez une série.");
         List<Row> selectedLevels = levels.getItems();
         if (selectedLevels.isEmpty()) {
             info("Ajoutez d'abord un niveau.");
@@ -287,7 +558,7 @@ public class GridController extends ViewSupport {
         }
         List<String> labels = selectedLevels.stream()
                 .map(level -> "Texte descriptif — " + level.label()).toList();
-        Optional<List<String>> fields = form("Ajouter les blocs du critère", labels.toArray(String[]::new),
+        Optional<List<String>> fields = form("Ajouter les blocs de la série", labels.toArray(String[]::new),
                 values -> values.stream().anyMatch(GridController::notBlank),
                 "Entrez un bloc par ligne ; les lignes vides seront ignorées.");
         if (fields.isEmpty()) return;
@@ -298,8 +569,8 @@ public class GridController extends ViewSupport {
                 Row level = selectedLevels.get(index);
                 for (String description : fields.get().get(index).lines()
                         .map(String::trim).filter(GridController::notBlank).toList()) {
-                    db.insert("INSERT INTO bloc(critere_id,niveau_id,texte) VALUES(?,?,?)",
-                            criterion, level.id(), description);
+                    db.insert("INSERT INTO bloc(critere_id,serie_id,niveau_id,texte) VALUES(?,?,?,?)",
+                            criterion, series, level.id(), description);
                 }
             }
             db.commit();
@@ -327,21 +598,22 @@ public class GridController extends ViewSupport {
         if (fields.isEmpty()) return;
 
         String description = required(fields.get().get(0), "Le texte");
-        db.execute("UPDATE bloc SET texte=? WHERE id=?", description, selected.id());
+        long series = id(blockSeries.getSelectionModel().getSelectedItem(), "Sélectionnez une série.");
+        db.execute("UPDATE bloc SET texte=? WHERE id=? AND serie_id=?", description, selected.id(), series);
         loadBlocks();
         main.refreshGrading();
     }
 
     /** Supprime les blocs et les données de correction qui leur sont rattachées. */
     private void deleteBlocks() throws Exception {
-        long criterion = id(criteria.getSelectionModel().getSelectedItem(), "Sélectionnez un critère.");
-        if (db.query("SELECT id FROM bloc WHERE critere_id=?", criterion).isEmpty()) return;
+        long series = id(blockSeries.getSelectionModel().getSelectedItem(), "Sélectionnez une série.");
+        if (db.query("SELECT id FROM bloc WHERE serie_id=?", series).isEmpty()) return;
         if (!confirm("Réinitialiser les blocs",
-                "Tous les blocs de ce critère et leurs sélections seront supprimés. Les commentaires du critère seront conservés. Continuer ?")) {
+                "Tous les blocs de cette série et leurs sélections seront supprimés. Les commentaires du critère seront conservés. Continuer ?")) {
             return;
         }
 
-        transaction(() -> deleteBlocksAndDependents("SELECT id FROM bloc WHERE critere_id=?", criterion));
+        transaction(() -> deleteBlocksAndDependents("SELECT id FROM bloc WHERE serie_id=?", series));
         loadBlocks();
         main.refreshGrading();
         main.refreshSummary();
@@ -366,6 +638,11 @@ public class GridController extends ViewSupport {
             deleteBlocksAndDependents("SELECT id FROM bloc WHERE critere_id=?", criterion);
             db.execute("DELETE FROM note WHERE cible=? AND copie_id IN "
                     + "(SELECT id FROM copie WHERE evaluation_id=?)", "C:" + criterion, evaluation);
+            db.execute("DELETE FROM note WHERE cible IN (SELECT 'I:'||id FROM indicateur WHERE critere_id=?) "
+                    + "AND copie_id IN (SELECT id FROM copie WHERE evaluation_id=?)", criterion, evaluation);
+            db.execute("DELETE FROM serie_bloc WHERE indicateur_id IN "
+                    + "(SELECT id FROM indicateur WHERE critere_id=?)", criterion);
+            db.execute("DELETE FROM indicateur WHERE critere_id=?", criterion);
             db.execute("DELETE FROM critere WHERE id=? AND evaluation_id=?", criterion, evaluation);
             if (!region.isBlank() && db.query(
                     "SELECT id FROM critere WHERE evaluation_id=? AND region=?", evaluation, region).isEmpty()) {

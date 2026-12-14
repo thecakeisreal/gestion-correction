@@ -109,16 +109,25 @@ public class SummaryController extends ViewSupport {
                 evaluation.id()).get(0).get("total").toString());
         List<Map<String, Object>> copies = db.query(
                 "SELECT cp.id,cp.dossier,cp.nom,cp.prenom,cp.da,cp.plagiat,"
-                        + "COALESCE((SELECT SUM(n.points) FROM note n WHERE n.copie_id=cp.id "
-                        + "AND n.cible LIKE 'C:%'),0) score,"
+                        + "COALESCE((SELECT SUM(CASE WHEN c.mode_points='INDICATEUR' THEN "
+                        + "COALESCE((SELECT SUM(n.points) FROM note n JOIN indicateur i "
+                        + "ON n.cible='I:'||i.id WHERE n.copie_id=cp.id AND i.critere_id=c.id),0) "
+                        + "ELSE COALESCE((SELECT n.points FROM note n WHERE n.copie_id=cp.id "
+                        + "AND n.cible='C:'||c.id),0) END) FROM critere c "
+                        + "WHERE c.evaluation_id=cp.evaluation_id),0) score,"
                         + "COALESCE((SELECT SUM(COALESCE(dc.perte_override,d.perte)) "
                         + "FROM deduction_choisie dc JOIN deduction d ON d.id=dc.deduction_id "
                         + "WHERE dc.copie_id=cp.id),0) deductions,"
                         + "(SELECT COUNT(*) FROM critere c WHERE c.evaluation_id=cp.evaluation_id) criterion_count,"
                         + "CASE WHEN EXISTS (SELECT 1 FROM critere c WHERE c.evaluation_id=cp.evaluation_id "
-                        + "AND (NOT EXISTS (SELECT 1 FROM note n WHERE n.copie_id=cp.id "
-                        + "AND n.cible='C:'||c.id) OR NOT EXISTS (SELECT 1 FROM choix ch "
-                        + "WHERE ch.copie_id=cp.id AND ch.critere_id=c.id))) THEN 1 ELSE 0 END criteria_incomplete "
+                        + "AND (EXISTS (SELECT 1 FROM serie_bloc sb JOIN indicateur i "
+                        + "ON i.id=sb.indicateur_id WHERE i.critere_id=c.id AND NOT EXISTS "
+                        + "(SELECT 1 FROM choix ch WHERE ch.copie_id=cp.id AND ch.serie_id=sb.id)) "
+                        + "OR (c.mode_points='CRITERE' AND NOT EXISTS (SELECT 1 FROM note n "
+                        + "WHERE n.copie_id=cp.id AND n.cible='C:'||c.id)) "
+                        + "OR (c.mode_points='INDICATEUR' AND EXISTS (SELECT 1 FROM indicateur i "
+                        + "WHERE i.critere_id=c.id AND NOT EXISTS (SELECT 1 FROM note n "
+                        + "WHERE n.copie_id=cp.id AND n.cible='I:'||i.id))))) THEN 1 ELSE 0 END criteria_incomplete "
                         + "FROM copie cp WHERE cp.evaluation_id=? ORDER BY cp.nom,cp.prenom,cp.dossier",
                 evaluation.id());
         Map<Long, List<String>> deductionDetails = new HashMap<>();

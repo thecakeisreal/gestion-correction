@@ -6,17 +6,24 @@ import org.apache.poi.xwpf.usermodel.XWPFParagraph;
 import org.apache.poi.xwpf.usermodel.XWPFTable;
 import org.apache.poi.xwpf.usermodel.XWPFTableCell;
 import org.apache.poi.xwpf.usermodel.XWPFTableRow;
+import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTTcPr;
+import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTVMerge;
+import org.openxmlformats.schemas.wordprocessingml.x2006.main.STMerge;
 
 import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
+import java.util.Objects;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Lit les grilles DOCX produites par l'exporteur et valide leurs définitions.
+ * Lit les grilles DOCX et valide leurs définitions.
  *
  * @author AI
  */
@@ -26,19 +33,43 @@ public final class GridDocxImporter {
     private static final Pattern COMMENT =
             Pattern.compile("^\\((-?\\d+(?:[.,]\\d+)?)\\)\\s*(.*)$");
 
-    /** Niveau de correction avec sa plage de points. */
-    public record Level(String name, double minimum, double maximum) {}
+    /** Niveau de correction avec une plage de points facultative dans le document source. */
+    public record Level(String name, Double minimum, Double maximum) {}
 
     /** Commentaire associé à un critère et sa perte de points. */
     public record Comment(String text, double loss) {}
 
-    /** Critère, indicateur, pondération, blocs associés à chaque niveau et commentaires. */
+    /** Série de blocs avec ses descriptions indexées par niveau. */
+    public record Series(String name, List<List<String>> blocksByLevel) {
+        public Series {
+            blocksByLevel = blocksByLevel.stream().map(List::copyOf).toList();
+        }
+    }
+
+    /** Indicateur et séries de blocs qui lui sont associées. */
+    public record Indicator(String text, List<Series> series) {
+        public Indicator {
+            series = List.copyOf(series);
+        }
+    }
+
+    /** Critère, indicateurs, mode de points, pondération et commentaires. */
     public record Criterion(String region, String name, String indicator, double weight,
-                            List<List<String>> blocksByLevel, List<Comment> comments) {
+                            List<List<String>> blocksByLevel, List<Comment> comments,
+                            String pointsMode, List<Indicator> indicators) {
         /** Copie les collections afin que la grille importée reste immuable. */
         public Criterion {
             blocksByLevel = blocksByLevel.stream().map(List::copyOf).toList();
             comments = List.copyOf(comments);
+            indicators = List.copyOf(indicators);
+        }
+
+        /** Crée une ancienne grille mono-indicateur dans son mode historique. */
+        public Criterion(String region, String name, String indicator, double weight,
+                         List<List<String>> blocksByLevel, List<Comment> comments) {
+            this(region, name, indicator, weight, blocksByLevel, comments, "CRITERE",
+                    List.of(new Indicator(indicator,
+                            List.of(new Series("Série 1", blocksByLevel)))));
         }
     }
 
@@ -55,7 +86,7 @@ public final class GridDocxImporter {
     public GridDocxImporter() {}
 
     /**
-     * Lit une grille exportée et ignore les sélections ou notes propres à une copie.
+     * Lit une grille DOCX et ignore les sélections ou notes propres à une copie.
      * @param source document DOCX à importer
      * @return définitions des niveaux, critères, blocs et commentaires
      * @throws Exception si le fichier n'est pas une grille reconnue ou contient des données invalides
@@ -63,18 +94,54 @@ public final class GridDocxImporter {
     public Grid read(Path source) throws Exception {
         try (InputStream input = Files.newInputStream(source);
              XWPFDocument document = new XWPFDocument(input)) {
-            String title = document.getParagraphs().stream()
-                    .map(paragraph -> paragraph.getText().trim())
-                    .filter(text -> !text.isEmpty())
-                    .findFirst().orElse("");
-            if (!title.startsWith("Grille de correction — ")) {
-                throw invalid("Le document ne contient pas une grille de correction exportée.");
-            }
             if (document.getTables().isEmpty()) {
-                throw invalid("La grille exportée ne contient pas son tableau de critères.");
+                throw invalid("Tableau de grille manquant : le document doit contenir un tableau avec les colonnes "
+                        + "« Critère », « Indicateur », « Points » et au moins un niveau.");
             }
             return parseTable(document.getTables().get(0));
         }
+    }
+
+    /**
+     * Applique les plages saisies dans l'ordre du document et, au besoin, inverse aussi les blocs associés.
+     * @param grid grille lue depuis le document
+     * @param configuredLevels niveaux et plages saisis dans l'ordre source
+     * @param reverseOrder indique si l'ordre des niveaux doit être inversé
+     * @return grille configurée prête à être enregistrée
+     */
+    public Grid withLevelIntervals(Grid grid, List<Level> configuredLevels, boolean reverseOrder) {
+        if (configuredLevels.size() != grid.levels().size()) {
+            throw invalid("Saisissez une plage pour chacun des niveaux de la grille.");
+        }
+        for (int index = 0; index < configuredLevels.size(); index++) {
+            Level source = grid.levels().get(index);
+            Level configured = configuredLevels.get(index);
+            if (!Objects.equals(source.name(), configured.name())) {
+                throw invalid("Le niveau « " + source.name() + " » ne correspond pas à la configuration reçue.");
+            }
+            if (configured.minimum() == null || configured.maximum() == null) {
+                throw invalid("Saisissez les bornes minimale et maximale du niveau « " + source.name() + " ».");
+            }
+        }
+        validateLevels(configuredLevels);
+
+        List<Level> orderedLevels = new ArrayList<>(configuredLevels);
+        if (reverseOrder) Collections.reverse(orderedLevels);
+        List<Criterion> orderedCriteria = new ArrayList<>();
+        for (Criterion criterion : grid.criteria()) {
+            List<Indicator> orderedIndicators = new ArrayList<>();
+            for (Indicator indicator : criterion.indicators()) {
+                List<Series> orderedSeries = new ArrayList<>();
+                for (Series series : indicator.series()) {
+                    orderedSeries.add(new Series(series.name(), reorderLevels(series.blocksByLevel(), reverseOrder)));
+                }
+                orderedIndicators.add(new Indicator(indicator.text(), orderedSeries));
+            }
+            orderedCriteria.add(new Criterion(criterion.region(), criterion.name(), criterion.indicator(),
+                    criterion.weight(), reorderLevels(criterion.blocksByLevel(), reverseOrder),
+                    criterion.comments(), criterion.pointsMode(), orderedIndicators));
+        }
+        return new Grid(orderedLevels, orderedCriteria);
     }
 
     /**
@@ -86,6 +153,7 @@ public final class GridDocxImporter {
      * @throws Exception si la grille est verrouillée ou si l'enregistrement échoue
      */
     public void importInto(Database db, long evaluationId, Grid grid, boolean replaceExisting) throws Exception {
+        validateLevels(grid.levels());
         if (db.query("SELECT id FROM evaluation WHERE id=?", evaluationId).isEmpty()) {
             throw invalid("L'évaluation de destination est introuvable.");
         }
@@ -110,17 +178,43 @@ public final class GridDocxImporter {
                         evaluationId, level.name(), level.minimum(), level.maximum()));
             }
             for (Criterion criterion : grid.criteria()) {
-                if (criterion.blocksByLevel().size() != levelIds.size()) {
-                    throw invalid("La grille importée n'associe pas ses blocs à tous les niveaux.");
-                }
+                validateHierarchy(criterion, levelIds.size());
+                String firstIndicator = criterion.indicators().get(0).text();
                 long criterionId = db.insert(
-                        "INSERT INTO critere(evaluation_id,region,nom,indicateur,ponderation) VALUES(?,?,?,?,?)",
+                        "INSERT INTO critere(evaluation_id,region,nom,indicateur,ponderation,mode_points) "
+                                + "VALUES(?,?,?,?,?,?)",
                         evaluationId, criterion.region(), criterion.name(),
-                        criterion.indicator(), criterion.weight());
-                for (int index = 0; index < levelIds.size(); index++) {
-                    for (String block : criterion.blocksByLevel().get(index)) {
-                        db.insert("INSERT INTO bloc(critere_id,niveau_id,texte) VALUES(?,?,?)",
-                                criterionId, levelIds.get(index), block);
+                        firstIndicator, criterion.weight(), criterion.pointsMode());
+                List<Map<String, Object>> defaultIndicators = db.query(
+                        "SELECT id FROM indicateur WHERE critere_id=? ORDER BY ordre,id", criterionId);
+                for (int indicatorIndex = 0; indicatorIndex < criterion.indicators().size(); indicatorIndex++) {
+                    Indicator indicator = criterion.indicators().get(indicatorIndex);
+                    long indicatorId;
+                    if (indicatorIndex == 0) {
+                        indicatorId = ((Number) defaultIndicators.get(0).get("id")).longValue();
+                        db.execute("UPDATE indicateur SET texte=? WHERE id=?", indicator.text(), indicatorId);
+                    } else {
+                        indicatorId = db.insert("INSERT INTO indicateur(critere_id,texte,ordre) VALUES(?,?,?)",
+                                criterionId, indicator.text(), indicatorIndex + 1);
+                    }
+                    List<Map<String, Object>> defaultSeries = db.query(
+                            "SELECT id FROM serie_bloc WHERE indicateur_id=? ORDER BY ordre,id", indicatorId);
+                    for (int seriesIndex = 0; seriesIndex < indicator.series().size(); seriesIndex++) {
+                        Series series = indicator.series().get(seriesIndex);
+                        long seriesId;
+                        if (seriesIndex == 0) {
+                            seriesId = ((Number) defaultSeries.get(0).get("id")).longValue();
+                            db.execute("UPDATE serie_bloc SET nom=? WHERE id=?", series.name(), seriesId);
+                        } else {
+                            seriesId = db.insert("INSERT INTO serie_bloc(indicateur_id,nom,ordre) VALUES(?,?,?)",
+                                    indicatorId, series.name(), seriesIndex + 1);
+                        }
+                        for (int levelIndex = 0; levelIndex < levelIds.size(); levelIndex++) {
+                            for (String block : series.blocksByLevel().get(levelIndex)) {
+                                db.insert("INSERT INTO bloc(critere_id,serie_id,niveau_id,texte) VALUES(?,?,?,?)",
+                                        criterionId, seriesId, levelIds.get(levelIndex), block);
+                            }
+                        }
                     }
                 }
                 for (Comment comment : criterion.comments()) {
@@ -128,6 +222,37 @@ public final class GridDocxImporter {
                             criterionId, comment.text(), comment.loss());
                 }
             }
+            db.commit();
+        } catch (Exception exception) {
+            try {
+                db.rollback();
+            } catch (Exception rollbackFailure) {
+                exception.addSuppressed(rollbackFailure);
+            }
+            throw exception;
+        } finally {
+            db.endTransaction();
+        }
+    }
+
+    /**
+     * Supprime la grille et les corrections qui y sont rattachées, en conservant les déductions.
+     * @param db base contenant l'évaluation
+     * @param evaluationId identifiant de l'évaluation à réinitialiser
+     * @throws Exception si la grille est verrouillée ou si la suppression échoue
+     */
+    public void resetGrid(Database db, long evaluationId) throws Exception {
+        if (db.query("SELECT id FROM evaluation WHERE id=?", evaluationId).isEmpty()) {
+            throw invalid("L'évaluation à réinitialiser est introuvable.");
+        }
+        if (!db.query("SELECT evaluation_id FROM grille_lock WHERE evaluation_id=? AND locked=1",
+                evaluationId).isEmpty()) {
+            throw invalid("Déverrouillez la grille avant de la réinitialiser.");
+        }
+
+        db.beginTransaction();
+        try {
+            clearExistingGrid(db, evaluationId);
             db.commit();
         } catch (Exception exception) {
             try {
@@ -152,8 +277,13 @@ public final class GridDocxImporter {
                 + "(SELECT id FROM critere WHERE evaluation_id=?)", evaluationId);
         db.execute("DELETE FROM note WHERE copie_id IN "
                 + "(SELECT id FROM copie WHERE evaluation_id=?) "
-                + "AND (cible LIKE 'C:%' OR cible LIKE 'R:%')", evaluationId);
+                + "AND (cible LIKE 'C:%' OR cible LIKE 'I:%' OR cible LIKE 'R:%')", evaluationId);
         db.execute("DELETE FROM bloc WHERE critere_id IN "
+                + "(SELECT id FROM critere WHERE evaluation_id=?)", evaluationId);
+        db.execute("DELETE FROM serie_bloc WHERE indicateur_id IN "
+                + "(SELECT id FROM indicateur WHERE critere_id IN "
+                + "(SELECT id FROM critere WHERE evaluation_id=?))", evaluationId);
+        db.execute("DELETE FROM indicateur WHERE critere_id IN "
                 + "(SELECT id FROM critere WHERE evaluation_id=?)", evaluationId);
         db.execute("DELETE FROM critere WHERE evaluation_id=?", evaluationId);
         db.execute("DELETE FROM niveau WHERE evaluation_id=?", evaluationId);
@@ -164,65 +294,332 @@ public final class GridDocxImporter {
         List<XWPFTableRow> rows = table.getRows();
         if (rows.isEmpty()) throw invalid("Le tableau de la grille est vide.");
         List<XWPFTableCell> headers = rows.get(0).getTableCells();
+        boolean hasCommentColumn = !headers.isEmpty()
+                && normalize(cellText(headers.get(headers.size() - 1))).equals("Commentaire");
         if (headers.size() < 4
                 || !normalize(cellText(headers.get(0))).equals("Critère")
                 || !normalize(cellText(headers.get(1))).equals("Indicateur")
-                || !normalize(cellText(headers.get(2))).startsWith("Points")
-                || !normalize(cellText(headers.get(headers.size() - 1))).equals("Commentaire")) {
-            throw invalid("Le tableau ne correspond pas au format d'exportation des grilles.");
+                || !normalize(cellText(headers.get(2))).startsWith("Points")) {
+            throw invalid("En-têtes de grille invalides : les trois premières colonnes doivent être « Critère », "
+                    + "« Indicateur » et « Points », suivies d'au moins un niveau (un nom, avec ou sans plage "
+                    + "« [minimum – maximum] ») et, facultativement, de « Commentaire ».");
         }
 
         List<Level> levels = new ArrayList<>();
-        for (int column = 3; column < headers.size() - 1; column++) {
+        int levelColumnEnd = headers.size() - (hasCommentColumn ? 1 : 0);
+        for (int column = 3; column < levelColumnEnd; column++) {
             levels.add(parseLevel(cellText(headers.get(column))));
         }
         validateLevels(levels);
 
         List<Criterion> criteria = new ArrayList<>();
+        CriterionDraft currentCriterion = null;
         for (int index = 1; index < rows.size(); index++) {
             List<XWPFTableCell> cells = rows.get(index).getTableCells();
             if (cells.size() != headers.size()) {
-                throw invalid("Une ligne de critère ne contient pas le nombre attendu de colonnes.");
+                throw invalid("Ligne " + (index + 1) + " invalide : elle contient " + cells.size()
+                        + " colonnes, mais l'en-tête en définit " + headers.size() + ".");
             }
-            String[] identity = parseCriterion(cellText(cells.get(0)));
-            String indicator = normalizeLines(cellText(cells.get(1)));
-            double weight = parseNumber(weightCell(cellText(cells.get(2))), "pondération");
-            if (identity[1].isBlank() || indicator.isBlank() || weight < 0) {
-                throw invalid("Un critère doit avoir un nom, un indicateur et une pondération valide.");
+            String indicatorCell = normalizeLines(cellText(cells.get(1)));
+            boolean indicatorMergeStart = isVerticalMergeStart(cells.get(1));
+            boolean indicatorMergeContinuation = isVerticalMergeContinuation(cells.get(1));
+            if (indicatorCell.isBlank() && !indicatorMergeContinuation) {
+                throw invalid("Ligne " + (index + 1) + " invalide : la colonne « Indicateur » est vide.");
             }
-            List<List<String>> blocks = new ArrayList<>();
-            for (int column = 3; column < headers.size() - 1; column++) {
-                blocks.add(parseBlocks(cellText(cells.get(column))));
+            if (!isVerticalMergeContinuation(cells.get(0))) {
+                if (currentCriterion != null) criteria.add(currentCriterion.toCriterion());
+                String[] identity = parseCriterion(cellText(cells.get(0)));
+                double weight = parseNumber(weightCell(cellText(cells.get(2))), "pondération");
+                if (identity[1].isBlank() || weight < 0) {
+                    throw invalid("Ligne " + (index + 1) + " invalide : le critère doit avoir un nom et une "
+                            + "pondération numérique positive ou nulle.");
+                }
+                currentCriterion = new CriterionDraft(identity[0], identity[1], weight);
+            } else if (currentCriterion == null) {
+                throw invalid("Ligne " + (index + 1)
+                        + " invalide : la cellule « Critère » continue une fusion sans ligne initiale.");
             }
-            List<Comment> comments = parseComments(cellText(cells.get(cells.size() - 1)));
-            criteria.add(new Criterion(identity[0], identity[1], indicator, weight, blocks, comments));
+            List<XWPFTableCell> blockCells = new ArrayList<>();
+            for (int column = 3; column < levelColumnEnd; column++) {
+                blockCells.add(cells.get(column));
+            }
+            if (indicatorMergeContinuation) {
+                if (!indicatorCell.isBlank()) {
+                    throw invalid("Ligne " + (index + 1) + " invalide : une continuation d'indicateur fusionné "
+                            + "ne doit pas répéter son texte.");
+                }
+                if (currentCriterion.indicators.isEmpty()) {
+                    throw invalid("Ligne " + (index + 1)
+                            + " invalide : la fusion de l'indicateur n'a pas de ligne initiale.");
+                }
+                if (!"CRITERE".equals(currentCriterion.pointsMode)) {
+                    throw invalid("Ligne " + (index + 1) + " invalide : le format par série utilise la saisie "
+                            + "des points par critère.");
+                }
+                int lastIndicator = currentCriterion.indicators.size() - 1;
+                Indicator indicator = currentCriterion.indicators.get(lastIndicator);
+                List<Series> series = new ArrayList<>(indicator.series());
+                series.add(new Series("Série " + (series.size() + 1),
+                        blockCells.stream().map(GridDocxImporter::parseSeriesBlocks).toList()));
+                currentCriterion.indicators.set(lastIndicator, new Indicator(indicator.text(), series));
+            } else if (indicatorMergeStart) {
+                if (currentCriterion.pointsMode != null && !"CRITERE".equals(currentCriterion.pointsMode)) {
+                    throw invalid("Ligne " + (index + 1) + " invalide : le format par série utilise la saisie "
+                            + "des points par critère.");
+                }
+                currentCriterion.pointsMode = "CRITERE";
+                currentCriterion.indicators.add(new Indicator(indicatorCell, List.of(new Series("Série 1",
+                        blockCells.stream().map(GridDocxImporter::parseSeriesBlocks).toList()))));
+            } else {
+                List<String> blockText = blockCells.stream().map(GridDocxImporter::cellText).toList();
+                ParsedHierarchy hierarchy = parseHierarchy(indicatorCell, blockText);
+                if (currentCriterion.pointsMode != null
+                        && !currentCriterion.pointsMode.equals(hierarchy.pointsMode())) {
+                    throw invalid("Ligne " + (index + 1) + " invalide : le mode de saisie des points diffère des "
+                            + "autres indicateurs du même critère.");
+                }
+                currentCriterion.pointsMode = hierarchy.pointsMode();
+                currentCriterion.indicators.addAll(hierarchy.indicators());
+            }
+            if (hasCommentColumn) {
+                List<Comment> comments = parseComments(cellText(cells.get(cells.size() - 1)));
+                for (Comment comment : comments) {
+                    if (!currentCriterion.comments.contains(comment)) currentCriterion.comments.add(comment);
+                }
+            }
         }
+        if (currentCriterion != null) criteria.add(currentCriterion.toCriterion());
         return new Grid(levels, criteria);
     }
 
-    /** Analyse un en-tête de niveau sous la forme « nom [minimum – maximum] ». */
-    private static Level parseLevel(String header) {
-        Matcher matcher = LEVEL_HEADER.matcher(normalize(header));
-        if (!matcher.matches() || matcher.group(1).isBlank()) {
-            throw invalid("Un niveau ne respecte pas le format « nom [minimum – maximum] ».");
+    /** Détecte une cellule marquée comme continuation d'une fusion verticale Word. */
+    private static boolean isVerticalMergeContinuation(XWPFTableCell cell) {
+        if (!cell.getCTTc().isSetTcPr()) return false;
+        CTTcPr properties = cell.getCTTc().getTcPr();
+        if (!properties.isSetVMerge()) return false;
+        CTVMerge merge = properties.getVMerge();
+        return !merge.isSetVal() || STMerge.CONTINUE.equals(merge.getVal());
+    }
+
+    private static boolean isVerticalMergeStart(XWPFTableCell cell) {
+        if (!cell.getCTTc().isSetTcPr()) return false;
+        CTTcPr properties = cell.getCTTc().getTcPr();
+        return properties.isSetVMerge() && properties.getVMerge().isSetVal()
+                && STMerge.RESTART.equals(properties.getVMerge().getVal());
+    }
+
+    /** Analyse les cellules structurées des indicateurs et associe chaque bloc à sa série. */
+    private static ParsedHierarchy parseHierarchy(String indicatorCell, List<String> blockCells) {
+        List<String> lines = List.of(indicatorCell.split("\\R", -1));
+        boolean structured = lines.stream()
+                .anyMatch(line -> line.matches("^Mode de points : (CRITERE|INDICATEUR)$"));
+        if (!structured) {
+            List<List<List<String>>> blocksBySeriesAndLevel = blockCells.stream()
+                    .map(GridDocxImporter::parseBlockSeries).toList();
+            int seriesCount = blocksBySeriesAndLevel.stream().mapToInt(List::size).max().orElse(1);
+            List<Series> series = new ArrayList<>();
+            for (int seriesIndex = 0; seriesIndex < seriesCount; seriesIndex++) {
+                List<List<String>> blocksByLevel = new ArrayList<>();
+                for (List<List<String>> blocksByLevelAndSeries : blocksBySeriesAndLevel) {
+                    blocksByLevel.add(seriesIndex < blocksByLevelAndSeries.size()
+                            ? blocksByLevelAndSeries.get(seriesIndex) : List.of());
+                }
+                series.add(new Series("Série " + (seriesIndex + 1), blocksByLevel));
+            }
+            return new ParsedHierarchy("CRITERE", List.of(new Indicator(indicatorCell, series)));
         }
-        double minimum = parseNumber(matcher.group(2), "minimum du niveau");
-        double maximum = parseNumber(matcher.group(3), "maximum du niveau");
-        if (minimum > maximum) throw invalid("La plage d'un niveau est inversée.");
-        return new Level(matcher.group(1).trim(), minimum, maximum);
+
+        String pointsMode = "CRITERE";
+        Map<Integer, IndicatorDraft> indicators = new LinkedHashMap<>();
+        IndicatorDraft currentIndicator = null;
+        SeriesDraft currentSeries = null;
+        for (String line : lines) {
+            Matcher mode = Pattern.compile("^Mode de points : (CRITERE|INDICATEUR)$").matcher(line.trim());
+            if (mode.matches()) {
+                pointsMode = mode.group(1);
+                continue;
+            }
+            Matcher indicator = Pattern.compile("^Indicateur (\\d+) :(?: ?(.*))$").matcher(line);
+            if (indicator.matches()) {
+                currentIndicator = indicators.computeIfAbsent(Integer.parseInt(indicator.group(1)),
+                        ignored -> new IndicatorDraft());
+                currentIndicator.text.append(indicator.group(2));
+                currentSeries = null;
+                continue;
+            }
+            Matcher series = Pattern.compile("^\\s*Série (\\d+) :(?: ?(.*))$").matcher(line);
+            if (series.matches()) {
+                if (currentIndicator == null) throw invalid("Une série DOCX n'est pas associée à un indicateur.");
+                int order = Integer.parseInt(series.group(1));
+                currentSeries = currentIndicator.series.computeIfAbsent(order, ignored -> new SeriesDraft());
+                currentSeries.name.append(series.group(2));
+                continue;
+            }
+            if (currentSeries != null) {
+                currentSeries.name.append('\n').append(line);
+            } else if (currentIndicator != null) {
+                currentIndicator.text.append('\n').append(line);
+            }
+        }
+        if (indicators.isEmpty()) throw invalid("La grille structurée ne contient aucun indicateur.");
+        List<Map<SeriesKey, List<String>>> blocksByCell = blockCells.stream()
+                .map(GridDocxImporter::parseHierarchicalBlocks).toList();
+        List<Indicator> result = new ArrayList<>();
+        for (Map.Entry<Integer, IndicatorDraft> indicatorEntry : indicators.entrySet()) {
+            IndicatorDraft indicator = indicatorEntry.getValue();
+            if (indicator.text.toString().isBlank()) throw invalid("Un indicateur ne peut pas être vide.");
+            if (indicator.series.isEmpty()) indicator.series.put(1, new SeriesDraft("Série 1"));
+            List<Series> seriesList = new ArrayList<>();
+            for (Map.Entry<Integer, SeriesDraft> seriesEntry : indicator.series.entrySet()) {
+                List<List<String>> perLevel = new ArrayList<>();
+                for (Map<SeriesKey, List<String>> levelBlocks : blocksByCell) {
+                    perLevel.add(levelBlocks.getOrDefault(
+                            new SeriesKey(indicatorEntry.getKey(), seriesEntry.getKey()), List.of()));
+                }
+                SeriesDraft series = seriesEntry.getValue();
+                String name = series.name.toString().isBlank()
+                        ? "Série " + seriesEntry.getKey() : series.name.toString();
+                seriesList.add(new Series(name, perLevel));
+            }
+            result.add(new Indicator(indicator.text.toString(), seriesList));
+        }
+        return new ParsedHierarchy(pointsMode, result);
+    }
+
+    /** Analyse les blocs marqués « Indicateur n / Série m : texte » en conservant les lignes longues. */
+    private static Map<SeriesKey, List<String>> parseHierarchicalBlocks(String value) {
+        Map<SeriesKey, List<String>> blocks = new LinkedHashMap<>();
+        StringBuilder current = null;
+        SeriesKey key = null;
+        for (String line : value.split("\\R", -1)) {
+            Matcher marker = Pattern.compile("^Indicateur (\\d+) / Série (\\d+) :(?: ?(.*))$")
+                    .matcher(line);
+            if (marker.matches()) {
+                if (current != null) blocks.computeIfAbsent(key, ignored -> new ArrayList<>()).add(current.toString());
+                key = new SeriesKey(Integer.parseInt(marker.group(1)), Integer.parseInt(marker.group(2)));
+                current = new StringBuilder(marker.group(3));
+            } else if (current != null) {
+                current.append('\n').append(line);
+            } else if (!line.isBlank() && !line.trim().equals("—")) {
+                throw invalid("Un bloc de grille structurée n'est pas associé à un indicateur et une série.");
+            }
+        }
+        if (current != null) blocks.computeIfAbsent(key, ignored -> new ArrayList<>()).add(current.toString());
+        return blocks;
+    }
+
+    /** Valide que chaque série contient une liste correspondant à chaque niveau de la grille. */
+    private static void validateHierarchy(Criterion criterion, int levelCount) {
+        if (!criterion.pointsMode().equals("CRITERE") && !criterion.pointsMode().equals("INDICATEUR")) {
+            throw invalid("Le mode de saisie des points est invalide.");
+        }
+        if (criterion.indicators().isEmpty()) throw invalid("Un critère doit contenir au moins un indicateur.");
+        for (Indicator indicator : criterion.indicators()) {
+            if (indicator.text().isBlank() || indicator.series().isEmpty()) {
+                throw invalid("Chaque indicateur doit avoir un texte et au moins une série de blocs.");
+            }
+            for (Series series : indicator.series()) {
+                if (series.name().isBlank() || series.blocksByLevel().size() != levelCount) {
+                    throw invalid("Chaque série doit avoir un nom et une entrée pour chaque niveau; "
+                            + "une entrée peut être vide.");
+                }
+            }
+        }
+    }
+
+    private record ParsedHierarchy(String pointsMode, List<Indicator> indicators) {}
+    private record SeriesKey(int indicator, int series) {}
+
+    private static final class CriterionDraft {
+        final String region;
+        final String name;
+        final double weight;
+        final List<Indicator> indicators = new ArrayList<>();
+        final List<Comment> comments = new ArrayList<>();
+        String pointsMode;
+
+        CriterionDraft(String region, String name, double weight) {
+            this.region = region;
+            this.name = name;
+            this.weight = weight;
+        }
+
+        Criterion toCriterion() {
+            if (indicators.isEmpty()) throw invalid("Un critère doit contenir au moins un indicateur.");
+            List<List<String>> blocks = indicators.get(0).series().get(0).blocksByLevel();
+            return new Criterion(region, name, indicators.get(0).text(), weight, blocks,
+                    comments, pointsMode, indicators);
+        }
+    }
+
+    private static final class IndicatorDraft {
+        final StringBuilder text = new StringBuilder();
+        final Map<Integer, SeriesDraft> series = new LinkedHashMap<>();
+    }
+
+    private static final class SeriesDraft {
+        final StringBuilder name = new StringBuilder();
+
+        SeriesDraft() {}
+
+        SeriesDraft(String name) { this.name.append(name); }
+    }
+
+    /** Analyse un en-tête de niveau, avec une plage facultative pour les niveaux qualitatifs. */
+    private static Level parseLevel(String header) {
+        String normalized = normalize(header);
+        Matcher matcher = LEVEL_HEADER.matcher(normalized);
+        if (matcher.matches() && !matcher.group(1).isBlank()) {
+            double minimum = parseNumber(matcher.group(2), "minimum du niveau « " + normalized + " »");
+            double maximum = parseNumber(matcher.group(3), "maximum du niveau « " + normalized + " »");
+            if (minimum > maximum) {
+                throw invalid("Plage invalide pour le niveau « " + matcher.group(1).trim()
+                        + " » : le minimum doit être inférieur ou égal au maximum.");
+            }
+            return new Level(matcher.group(1).trim(), minimum, maximum);
+        }
+        if (!normalized.isBlank() && !normalized.contains("[") && !normalized.contains("]")) {
+            return new Level(normalized, null, null);
+        }
+        throw invalid("En-tête de niveau invalide « " + normalized
+                + " » : utiliser un nom seul, ou le format « nom [minimum – maximum] ».");
     }
 
     /** Refuse les plages de niveaux qui se chevauchent. */
     private static void validateLevels(List<Level> levels) {
+        if (levels.isEmpty()) {
+            throw invalid("Aucun niveau défini : ajoutez au moins une colonne de niveau après « Points ».");
+        }
+        for (Level level : levels) {
+            if (level.name().isBlank()) throw invalid("Chaque niveau doit avoir un nom.");
+            if ((level.minimum() == null) != (level.maximum() == null)) {
+                throw invalid("Un niveau doit avoir ses deux bornes, ou aucune borne.");
+            }
+            if (level.minimum() != null
+                    && (!Double.isFinite(level.minimum()) || !Double.isFinite(level.maximum())
+                            || level.minimum() > level.maximum())) {
+                throw invalid("La plage du niveau « " + level.name()
+                        + " » doit contenir deux nombres finis, avec un minimum inférieur ou égal au maximum.");
+            }
+        }
         for (int left = 0; left < levels.size(); left++) {
             for (int right = left + 1; right < levels.size(); right++) {
                 Level first = levels.get(left);
                 Level second = levels.get(right);
-                if (first.minimum() <= second.maximum() && second.minimum() <= first.maximum()) {
-                    throw invalid("Les plages des niveaux importés se chevauchent.");
+                if (first.minimum() != null && first.maximum() != null
+                        && second.minimum() != null && second.maximum() != null
+                        && first.minimum() <= second.maximum() && second.minimum() <= first.maximum()) {
+                    throw invalid("Les niveaux « " + first.name() + " » et « " + second.name()
+                            + " » ont des plages de points qui se chevauchent.");
                 }
             }
         }
+    }
+
+    private static List<List<String>> reorderLevels(List<List<String>> blocksByLevel, boolean reverseOrder) {
+        List<List<String>> ordered = new ArrayList<>(blocksByLevel);
+        if (reverseOrder) Collections.reverse(ordered);
+        return ordered;
     }
 
     /** Sépare la région du nom du critère en ignorant une éventuelle ligne de note régionale. */
@@ -239,7 +636,7 @@ public final class GridDocxImporter {
     /** Lit la pondération à droite de la barre dans la colonne de points. */
     private static String weightCell(String value) {
         int separator = value.lastIndexOf('/');
-        if (separator < 0) throw invalid("La colonne de points ne contient pas la pondération du critère.");
+        if (separator < 0) return value.trim();
         return value.substring(separator + 1).trim();
     }
 
@@ -248,7 +645,28 @@ public final class GridDocxImporter {
         List<String> blocks = new ArrayList<>();
         for (String line : value.split("\\R")) {
             String block = line.trim();
-            if (!block.isEmpty() && !block.equals("—")) blocks.add(block);
+            if (!block.isEmpty() && !block.equals("—") && !block.equals("-")) blocks.add(block);
+        }
+        return blocks;
+    }
+
+    /** Découpe une cellule en séries séparées par une ligne vide, puis en blocs par ligne. */
+    private static List<List<String>> parseBlockSeries(String value) {
+        String content = value.trim();
+        if (content.isEmpty()) return List.of(List.of());
+        List<List<String>> series = new ArrayList<>();
+        for (String group : content.split("(?:\\R[\\t ]*){2,}")) {
+            if (!group.isBlank()) series.add(parseBlocks(group));
+        }
+        return series.isEmpty() ? List.of(List.of()) : series;
+    }
+
+    /** Lit les textes descriptifs d'une cellule de série, en ignorant les marqueurs de cellule vide. */
+    private static List<String> parseSeriesBlocks(XWPFTableCell cell) {
+        List<String> blocks = new ArrayList<>();
+        for (XWPFParagraph paragraph : cell.getParagraphs()) {
+            String block = paragraph.getText().trim();
+            if (!block.isEmpty() && !block.equals("—") && !block.equals("-")) blocks.add(block);
         }
         return blocks;
     }
@@ -267,7 +685,8 @@ public final class GridDocxImporter {
             } else if (text != null) {
                 text.append('\n').append(line);
             } else if (!line.isBlank() && !line.trim().equals("—")) {
-                throw invalid("Un commentaire ne contient pas sa perte au format exporté.");
+                throw invalid("Commentaire invalide : chaque commentaire doit commencer par sa perte entre "
+                        + "parenthèses, par exemple « (2) Justification manquante ».");
             }
         }
         if (text != null) comments.add(new Comment(text.toString(), loss));

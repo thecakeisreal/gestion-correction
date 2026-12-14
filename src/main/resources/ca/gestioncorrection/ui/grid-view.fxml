@@ -10,9 +10,19 @@
     <FlowPane hgap="6" vgap="6">
         <Button fx:id="importGridButton" text="Importer une grille" onAction="#importGrid"/>
         <Button fx:id="exportEmptyGridButton" text="Exporter une grille vide" onAction="#exportEmptyGrid"/>
+        <Button fx:id="resetGridButton" text="Réinitialiser la grille" onAction="#resetGrid"/>
     </FlowPane>
     <HBox spacing="10" VBox.vgrow="ALWAYS">
         <VBox spacing="6" minWidth="200" HBox.hgrow="ALWAYS" styleClass="content-card">
+            <Label text="Niveaux communs" styleClass="section-title" wrapText="true"/>
+            <ListView fx:id="levels" VBox.vgrow="ALWAYS"><placeholder><Label text="Aucun élément"/></placeholder></ListView>
+            <FlowPane hgap="6" vgap="6">
+                <Button fx:id="addLevelButton" text="Ajouter" onAction="#addLevel"/>
+                <Button fx:id="modifyLevelButton" text="Modifier" onAction="#modifyLevel"/>
+                <Button fx:id="deleteLevelButton" text="Supprimer" onAction="#deleteLevel"/>
+            </FlowPane>
+        </VBox>
+        <VBox spacing="6" minWidth="220" HBox.hgrow="ALWAYS" styleClass="content-card">
             <HBox spacing="8" alignment="CENTER_LEFT">
                 <Label text="Critères" styleClass="section-title" wrapText="true"/>
                 <Label fx:id="totalPoints" text="Total des points : 0" styleClass="section-title" wrapText="true"/>
@@ -23,19 +33,28 @@
                 <Button fx:id="modifyCriterionButton" text="Modifier" onAction="#modifyCriterion"/>
                 <Button fx:id="deleteCriterionButton" text="Supprimer" onAction="#deleteCriterion"/>
             </FlowPane>
+            <Label text="Mode de saisie des points" styleClass="section-title"/>
+            <ComboBox fx:id="pointsMode" maxWidth="Infinity"/>
             <Button fx:id="gridLockButton" text="Verrouiller la grille" onAction="#toggleGridLock"/>
         </VBox>
-        <VBox spacing="6" minWidth="200" HBox.hgrow="ALWAYS" styleClass="content-card">
-            <Label text="Niveaux communs" styleClass="section-title" wrapText="true"/>
-            <ListView fx:id="levels" VBox.vgrow="ALWAYS"><placeholder><Label text="Aucun élément"/></placeholder></ListView>
+        <VBox spacing="6" minWidth="220" HBox.hgrow="ALWAYS" styleClass="content-card">
+            <Label text="Indicateurs" styleClass="section-title" wrapText="true"/>
+            <ListView fx:id="indicators" VBox.vgrow="ALWAYS"><placeholder><Label text="Aucun élément"/></placeholder></ListView>
             <FlowPane hgap="6" vgap="6">
-                <Button fx:id="addLevelButton" text="Ajouter" onAction="#addLevel"/>
-                <Button fx:id="modifyLevelButton" text="Modifier" onAction="#modifyLevel"/>
-                <Button fx:id="deleteLevelButton" text="Supprimer" onAction="#deleteLevel"/>
+                <Button fx:id="addIndicatorButton" text="Ajouter" onAction="#addIndicator"/>
+                <Button fx:id="modifyIndicatorButton" text="Modifier" onAction="#modifyIndicator"/>
+                <Button fx:id="deleteIndicatorButton" text="Supprimer" onAction="#deleteIndicator"/>
+            </FlowPane>
+            <Label text="Séries de blocs" styleClass="section-title" wrapText="true"/>
+            <ListView fx:id="blockSeries" VBox.vgrow="ALWAYS"><placeholder><Label text="Aucun élément"/></placeholder></ListView>
+            <FlowPane hgap="6" vgap="6">
+                <Button fx:id="addSeriesButton" text="Ajouter" onAction="#addSeries"/>
+                <Button fx:id="modifySeriesButton" text="Modifier" onAction="#modifySeries"/>
+                <Button fx:id="deleteSeriesButton" text="Supprimer" onAction="#deleteSeries"/>
             </FlowPane>
         </VBox>
         <VBox spacing="6" minWidth="200" HBox.hgrow="ALWAYS" styleClass="content-card">
-            <Label text="Blocs par niveau pour le critère" styleClass="section-title" wrapText="true"/>
+            <Label text="Blocs par niveau pour la série" styleClass="section-title" wrapText="true"/>
             <ListView fx:id="blocks" VBox.vgrow="ALWAYS"><placeholder><Label text="Aucun élément"/></placeholder></ListView>
             <FlowPane hgap="6" vgap="6">
                 <Button fx:id="addBlockButton" text="Ajouter les blocs" onAction="#addBlock"/>
