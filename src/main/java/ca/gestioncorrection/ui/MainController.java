@@ -3,13 +3,21 @@ package ca.gestioncorrection.ui;
 import ca.gestioncorrection.persistence.Database;
 import ca.gestioncorrection.service.CopyFileService;
 import javafx.beans.property.ReadOnlyObjectProperty;
+import javafx.collections.FXCollections;
+import javafx.collections.transformation.FilteredList;
 import javafx.fxml.FXML;
 import javafx.scene.control.*;
+import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
+import javafx.scene.layout.VBox;
 import javafx.stage.Stage;
 
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 
 /**
  * Coordonne la sélection session-cours-évaluation et synchronise les trois onglets.
@@ -17,9 +25,25 @@ import java.util.Optional;
  * @author AI
  */
 public class MainController extends ViewSupport {
+    /** Représente un bloc ou un commentaire à rechercher dans les copies de l'évaluation. */
+    private record AssignedItem(String type, long id, String criterion, String level, String text) {
+        /** Retourne le libellé complet de l'élément, notamment pour la recherche textuelle. */
+        private String label() {
+            return type + " — " + criterion + (level.isBlank() ? "" : " / " + level) + " : " + text;
+        }
+
+        /** Retourne le libellé complet affiché dans le sélecteur. */
+        @Override
+        public String toString() {
+            return label();
+        }
+    }
+
     @FXML private ComboBox<Row> sessions;
     @FXML private ComboBox<Row> courses;
     @FXML private ComboBox<Row> evaluations;
+    @FXML private TabPane mainTabs;
+    @FXML private Tab copiesTab;
     @FXML private Label status;
     @FXML private MenuItem addSessionButton;
     @FXML private MenuItem addCourseButton;
@@ -28,9 +52,11 @@ public class MainController extends ViewSupport {
     @FXML private MenuItem editCourseButton;
     @FXML private MenuItem editEvaluationButton;
     @FXML private MenuItem editPathsButton;
+    @FXML private MenuItem assignedCopiesButton;
     @FXML private GridController gridViewController;
     @FXML private CopiesController copiesViewController;
     @FXML private GradingController gradingViewController;
+    @FXML private SummaryController summaryViewController;
 
     private boolean loading;
 
@@ -53,9 +79,11 @@ public class MainController extends ViewSupport {
         editCourseButton.disableProperty().bind(courses.valueProperty().isNull());
         editEvaluationButton.disableProperty().bind(evaluations.valueProperty().isNull());
         editPathsButton.disableProperty().bind(evaluations.valueProperty().isNull());
+        assignedCopiesButton.disableProperty().bind(evaluations.valueProperty().isNull());
         gridViewController.configure(this, database, window);
         copiesViewController.configure(this, database, window);
         gradingViewController.configure(this, database, window);
+        summaryViewController.configure(this, database, window);
 
         sessions.valueProperty().addListener((observable, oldValue, newValue) -> {
             if (!loading) safe(this::loadCourses);
@@ -112,6 +140,17 @@ public class MainController extends ViewSupport {
         copiesViewController.selectCopy(copy);
     }
 
+    /** Sélectionne une copie depuis le résumé et ouvre l'onglet Copies. */
+    void openCopy(long copyId) {
+        Optional<Row> copy = copies().stream().filter(row -> row.id() == copyId).findFirst();
+        if (copy.isEmpty()) {
+            info("La copie n'est plus disponible. Rechargez le résumé et réessayez.");
+            return;
+        }
+        selectCopy(copy.get());
+        mainTabs.getSelectionModel().select(copiesTab);
+    }
+
     /** Synchronise la copie et les données de correction après un changement de sélection. */
     void copyChanged() throws Exception {
         gradingViewController.selectCopy(selectedCopy());
@@ -134,6 +173,7 @@ public class MainController extends ViewSupport {
         } finally {
             loading = false;
         }
+        summaryViewController.refresh();
     }
 
     /** Recharge les onglets en évitant les réactions aux sélections transitoires. */
@@ -149,6 +189,12 @@ public class MainController extends ViewSupport {
         }
         gridViewController.loadBlocks();
         gradingViewController.refresh();
+        summaryViewController.refresh();
+    }
+
+    /** Recharge la synthèse après une modification locale de note ou de déduction. */
+    void refreshSummary() throws Exception {
+        summaryViewController.refresh();
     }
 
     /** Affiche l'évaluation et la copie actuellement sélectionnées. */
@@ -261,7 +307,177 @@ public class MainController extends ViewSupport {
     @FXML private void editEvaluation() { safe(this::renameEvaluation); }
     /** Ouvre la configuration des dossiers avec affichage des erreurs. */
     @FXML private void editPaths() { safe(this::configurePaths); }
+    /** Ouvre la recherche des copies ayant reçu un bloc ou un commentaire précis. */
+    @FXML private void showAssignedCopies() { safe(this::displayAssignedCopies); }
 
+    /** Présente un sélecteur de blocs et commentaires avec les copies ayant reçu l'élément choisi. */
+    private void displayAssignedCopies() throws Exception {
+        long evaluation = evaluationId();
+        List<AssignedItem> items = db.query(
+                "SELECT 'Bloc' kind,b.id,cr.nom critere,n.nom niveau,b.texte texte "
+                        + "FROM bloc b JOIN critere cr ON cr.id=b.critere_id "
+                        + "JOIN niveau n ON n.id=b.niveau_id WHERE cr.evaluation_id=? "
+                        + "UNION ALL "
+                        + "SELECT 'Commentaire' kind,cm.id,cr.nom critere,'' niveau,cm.texte texte "
+                        + "FROM commentaire cm JOIN critere cr ON cr.id=cm.critere_id "
+                        + "WHERE cr.evaluation_id=? "
+                        + "ORDER BY 1,3,4,5,2", evaluation, evaluation).stream()
+                        .map(row -> new AssignedItem(text(row, "kind"), number(row, "id"),
+                                text(row, "critere"), text(row, "niveau"), text(row, "texte"))).toList();
+        if (items.isEmpty()) {
+            info("Cette évaluation ne contient aucun bloc ni commentaire.");
+            return;
+        }
+
+        Dialog<Void> dialog = new Dialog<>();
+        UiStyles.apply(dialog.getDialogPane());
+        dialog.initOwner(stage);
+        dialog.setTitle("Rechercher les copies par bloc ou commentaire");
+        dialog.setHeaderText("Évaluation : " + currentEvaluation().label());
+        dialog.getDialogPane().getButtonTypes().add(ButtonType.CLOSE);
+        dialog.getDialogPane().setPrefSize(1000, 640);
+
+        ComboBox<String> typeFilter = new ComboBox<>(FXCollections.observableArrayList(
+                "Tous", "Blocs", "Commentaires"));
+        typeFilter.setId("assignedTypeFilter");
+        typeFilter.setValue("Tous");
+        typeFilter.setMaxWidth(Double.MAX_VALUE);
+        TextField searchField = new TextField();
+        searchField.setId("assignedSearchField");
+        searchField.setPromptText("Rechercher par critère, niveau ou texte");
+        HBox.setHgrow(searchField, Priority.ALWAYS);
+        HBox searchControls = new HBox(8, typeFilter, searchField);
+
+        Label itemCount = new Label();
+        ListView<AssignedItem> itemSelector = new ListView<>();
+        itemSelector.setId("assignedItemSelector");
+        FilteredList<AssignedItem> filteredItems = new FilteredList<>(
+                FXCollections.observableArrayList(items), item -> true);
+        itemSelector.setItems(filteredItems);
+        itemSelector.setMinWidth(330);
+        itemSelector.setPlaceholder(new Label("Aucun élément ne correspond à la recherche."));
+        VBox.setVgrow(itemSelector, Priority.ALWAYS);
+        itemSelector.setCellFactory(view -> new ListCell<>() {
+            private final Label heading = new Label();
+            private final Label preview = new Label();
+            private final VBox cellContent = new VBox(2, heading, preview);
+
+            {
+                heading.getStyleClass().add("section-title");
+                heading.setWrapText(true);
+                heading.setMaxWidth(Double.MAX_VALUE);
+                heading.prefWidthProperty().bind(widthProperty().subtract(24));
+                preview.setWrapText(true);
+                preview.setMaxWidth(Double.MAX_VALUE);
+                preview.prefWidthProperty().bind(widthProperty().subtract(24));
+                cellContent.setMaxWidth(Double.MAX_VALUE);
+                setContentDisplay(ContentDisplay.GRAPHIC_ONLY);
+            }
+
+            @Override
+            protected void updateItem(AssignedItem item, boolean empty) {
+                super.updateItem(item, empty);
+                if (empty || item == null) {
+                    setGraphic(null);
+                } else {
+                    heading.setText(item.type() + " — " + item.criterion()
+                            + (item.level().isBlank() ? "" : " / " + item.level()));
+                    String text = item.text().replaceAll("\\s+", " ").trim();
+                    preview.setText(text.length() > 100 ? text.substring(0, 97) + "..." : text);
+                    setGraphic(cellContent);
+                }
+            }
+        });
+
+        Label selectedItemTitle = new Label("Sélectionnez un élément");
+        selectedItemTitle.getStyleClass().add("section-title");
+        Label selectedItemContext = new Label();
+        TextArea selectedItemText = new TextArea();
+        selectedItemText.setId("assignedItemText");
+        selectedItemText.setEditable(false);
+        selectedItemText.setWrapText(true);
+        selectedItemText.setPrefRowCount(3);
+        selectedItemText.setMaxHeight(110);
+        selectedItemText.setFocusTraversable(false);
+        VBox itemDetails = new VBox(6, selectedItemTitle, selectedItemContext, selectedItemText);
+        itemDetails.getStyleClass().add("content-card");
+
+        Label copyCount = new Label("Copies trouvées : 0");
+        ListView<Row> copyList = new ListView<>();
+        copyList.setId("assignedCopiesList");
+        copyList.setPlaceholder(new Label("Aucune copie n'a reçu cet élément."));
+        wrapRows(copyList);
+        VBox.setVgrow(copyList, Priority.ALWAYS);
+        VBox itemPane = new VBox(8, new Label("Éléments de la grille"), searchControls, itemCount, itemSelector);
+        itemPane.getStyleClass().add("content-card");
+        VBox copiesPane = new VBox(8, itemDetails,
+                new Label("Copies ayant reçu l'élément sélectionné :"), copyCount, copyList);
+        VBox.setVgrow(copiesPane, Priority.ALWAYS);
+        SplitPane resultsPane = new SplitPane(itemPane, copiesPane);
+        resultsPane.setDividerPositions(0.43);
+        VBox content = new VBox(resultsPane);
+        VBox.setVgrow(resultsPane, Priority.ALWAYS);
+        dialog.getDialogPane().setContent(content);
+        Runnable filterItems = () -> {
+            String selectedType = typeFilter.getValue();
+            String query = searchField.getText().strip().toLowerCase(Locale.ROOT);
+            filteredItems.setPredicate(item ->
+                    ("Tous".equals(selectedType)
+                            || ("Blocs".equals(selectedType) && "Bloc".equals(item.type()))
+                            || ("Commentaires".equals(selectedType) && "Commentaire".equals(item.type())))
+                            && item.label().replaceAll("\\s+", " ")
+                                    .toLowerCase(Locale.ROOT).contains(query));
+            itemCount.setText(filteredItems.size() + " élément(s)");
+            if (itemSelector.getSelectionModel().getSelectedItem() == null && !filteredItems.isEmpty()) {
+                itemSelector.getSelectionModel().selectFirst();
+            }
+        };
+        typeFilter.valueProperty().addListener((observable, oldValue, value) -> filterItems.run());
+        searchField.textProperty().addListener((observable, oldValue, value) -> filterItems.run());
+        itemSelector.getSelectionModel().selectedItemProperty().addListener((observable, oldValue, selected) -> {
+            if (selected == null) {
+                selectedItemTitle.setText("Sélectionnez un élément");
+                selectedItemContext.setText("");
+                selectedItemText.clear();
+            } else {
+                selectedItemTitle.setText(selected.type() + " — " + selected.criterion());
+                selectedItemContext.setText(selected.level().isBlank()
+                        ? "Commentaire" : "Niveau : " + selected.level());
+                selectedItemText.setText(selected.text());
+            }
+            safe(() -> loadAssignedCopies(evaluation, selected, copyList, copyCount));
+        });
+        filterItems.run();
+        itemSelector.getSelectionModel().selectFirst();
+        dialog.showAndWait();
+    }
+
+    /** Actualise la liste des copies ayant reçu l'élément sélectionné. */
+    private void loadAssignedCopies(long evaluation, AssignedItem item, ListView<Row> copyList,
+                                    Label copyCount) throws Exception {
+        if (item == null) {
+            copyList.getItems().clear();
+            copyCount.setText("Copies trouvées : 0");
+            return;
+        }
+        String sql = "Bloc".equals(item.type())
+                ? "SELECT cp.id FROM copie cp WHERE cp.evaluation_id=? AND EXISTS "
+                        + "(SELECT 1 FROM choix ch JOIN bloc b ON b.id=ch.bloc_id "
+                        + "JOIN critere cr ON cr.id=b.critere_id WHERE ch.copie_id=cp.id "
+                        + "AND b.id=? AND cr.evaluation_id=cp.evaluation_id)"
+                : "SELECT cp.id FROM copie cp WHERE cp.evaluation_id=? AND EXISTS "
+                        + "(SELECT 1 FROM commentaire_choisi cc JOIN commentaire cm ON cm.id=cc.commentaire_id "
+                        + "JOIN critere cr ON cr.id=cm.critere_id WHERE cc.copie_id=cp.id "
+                        + "AND cm.id=? AND cr.evaluation_id=cp.evaluation_id)";
+        Set<Long> assignedCopyIds = new HashSet<>();
+        for (Map<String, Object> row : db.query(sql, evaluation, item.id())) {
+            assignedCopyIds.add(number(row, "id"));
+        }
+        List<Row> assignedCopies = copiesViewController.copies().stream()
+                .filter(copy -> assignedCopyIds.contains(copy.id())).toList();
+        copyList.getItems().setAll(assignedCopies);
+        copyCount.setText("Copies trouvées : " + assignedCopies.size());
+    }
     /** Demande un nom de session, l'enregistre et sélectionne la session créée. */
     private void createSession() throws Exception {
         Optional<List<String>> fields = form("Nouvelle session", new String[]{"Nom"},

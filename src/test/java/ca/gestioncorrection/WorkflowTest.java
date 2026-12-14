@@ -4,6 +4,7 @@ import ca.gestioncorrection.persistence.Database;
 import ca.gestioncorrection.persistence.EncryptedDatabase;
 import ca.gestioncorrection.service.DocxExporter;
 import ca.gestioncorrection.service.CopyFileService;
+import ca.gestioncorrection.service.GridDocxImporter;
 import org.apache.poi.xwpf.usermodel.XWPFDocument;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -437,6 +438,14 @@ class WorkflowTest {
             Map<String,Object> evaluation = db.query("SELECT * FROM evaluation WHERE id=?", e).get(0);
             Map<String,Object> student = db.query("SELECT * FROM copie WHERE id=?", copy).get(0);
             Path file = new DocxExporter(db).export(evaluation, student);
+            GridDocxImporter.Criterion imported = new GridDocxImporter().read(file).criteria().get(0);
+            assertEquals("Analyse", imported.region());
+            assertEquals("Qualité", imported.name());
+            assertEquals(List.of(List.of("Travail à améliorer"),
+                    List.of("Travail satisfaisant", "Autre travail satisfaisant")),
+                    imported.blocksByLevel());
+            assertEquals(List.of(new GridDocxImporter.Comment("Justification absente\nà préciser", 3)),
+                    imported.comments());
             assertEquals("Nom, Prénom.docx", file.getFileName().toString());
             try (XWPFDocument document = new XWPFDocument(Files.newInputStream(file))) {
                 assertEquals("landscape", document.getDocument().getBody().getSectPr()
@@ -518,6 +527,106 @@ class WorkflowTest {
                         .anyMatch(line -> line.startsWith("Étudiant :")));
             }
             assertThrows(IllegalArgumentException.class, () -> DocxExporter.filename("../X", "Y"));
+        }
+    }
+
+    /** Vérifie l'export vide, sa lecture et le remplacement transactionnel d'une grille. */
+    @Test void emptyGridDocxCanBeImportedAndReplaceGrid() throws Exception {
+        Path copies = Files.createDirectory(temp.resolve("copies"));
+        Path exports = Files.createDirectory(temp.resolve("exports"));
+        try (Database db = new Database(temp.resolve("test.db"), TEST_KEY)) {
+            long sourceEvaluation = evaluation(db, copies, exports);
+            long targetEvaluation = evaluation(db, copies, exports);
+            long sourceCopy = db.insert(
+                    "INSERT INTO copie(evaluation_id,dossier,original) VALUES(?,?,?)",
+                    sourceEvaluation, "source", "source");
+            long lowerLevel = db.insert(
+                    "INSERT INTO niveau(evaluation_id,nom,minimum,maximum) VALUES(?,?,?,?)",
+                    sourceEvaluation, "À améliorer", 0, 4);
+            long upperLevel = db.insert(
+                    "INSERT INTO niveau(evaluation_id,nom,minimum,maximum) VALUES(?,?,?,?)",
+                    sourceEvaluation, "Bien", 5, 10);
+            long sourceCriterion = db.insert(
+                    "INSERT INTO critere(evaluation_id,region,nom,indicateur,ponderation) VALUES(?,?,?,?,?)",
+                    sourceEvaluation, "Analyse", "Qualité", "Exactitude\nClarté", 25);
+            long lowerBlock = db.insert(
+                    "INSERT INTO bloc(critere_id,niveau_id,texte) VALUES(?,?,?)",
+                    sourceCriterion, lowerLevel, "Travail à améliorer");
+            long upperBlock = db.insert(
+                    "INSERT INTO bloc(critere_id,niveau_id,texte) VALUES(?,?,?)",
+                    sourceCriterion, upperLevel, "Travail satisfaisant");
+            long firstComment = db.insert(
+                    "INSERT INTO commentaire(critere_id,texte,perte) VALUES(?,?,?)",
+                    sourceCriterion, "Justification absente\nà préciser", 2);
+            db.insert("INSERT INTO commentaire(critere_id,texte,perte) VALUES(?,?,?)",
+                    sourceCriterion, "Seconde raison", 1);
+            db.execute("INSERT INTO choix(copie_id,critere_id,bloc_id) VALUES(?,?,?)",
+                    sourceCopy, sourceCriterion, upperBlock);
+            db.execute("INSERT INTO commentaire_choisi(copie_id,commentaire_id) VALUES(?,?)",
+                    sourceCopy, firstComment);
+            db.execute("INSERT INTO note(copie_id,cible,points) VALUES(?,?,?)",
+                    sourceCopy, "C:" + sourceCriterion, 7);
+
+            long targetCopy = db.insert(
+                    "INSERT INTO copie(evaluation_id,dossier,original) VALUES(?,?,?)",
+                    targetEvaluation, "target", "target");
+            long oldLevel = db.insert(
+                    "INSERT INTO niveau(evaluation_id,nom,minimum,maximum) VALUES(?,?,?,?)",
+                    targetEvaluation, "Ancien niveau", 0, 10);
+            long oldCriterion = db.insert(
+                    "INSERT INTO critere(evaluation_id,region,nom,indicateur,ponderation) VALUES(?,?,?,?,?)",
+                    targetEvaluation, "", "Ancien critère", "Ancien indicateur", 10);
+            long oldBlock = db.insert(
+                    "INSERT INTO bloc(critere_id,niveau_id,texte) VALUES(?,?,?)",
+                    oldCriterion, oldLevel, "Ancien bloc");
+            long oldComment = db.insert(
+                    "INSERT INTO commentaire(critere_id,texte,perte) VALUES(?,?,?)",
+                    oldCriterion, "Ancien commentaire", 1);
+            db.execute("INSERT INTO choix(copie_id,critere_id,bloc_id) VALUES(?,?,?)",
+                    targetCopy, oldCriterion, oldBlock);
+            db.execute("INSERT INTO commentaire_choisi(copie_id,commentaire_id) VALUES(?,?)",
+                    targetCopy, oldComment);
+            db.execute("INSERT INTO note(copie_id,cible,points) VALUES(?,?,?)",
+                    targetCopy, "C:" + oldCriterion, 8);
+
+            Map<String, Object> source = db.query(
+                    "SELECT * FROM evaluation WHERE id=?", sourceEvaluation).get(0);
+            Path file = new DocxExporter(db).exportEmptyGrid(source, exports.resolve("grille vide.docx"));
+            GridDocxImporter importer = new GridDocxImporter();
+            GridDocxImporter.Grid grid = importer.read(file);
+            assertEquals(List.of("À améliorer", "Bien"),
+                    grid.levels().stream().map(GridDocxImporter.Level::name).toList());
+            assertEquals(1, grid.criteria().size());
+            GridDocxImporter.Criterion criterion = grid.criteria().get(0);
+            assertEquals("Analyse", criterion.region());
+            assertEquals("Qualité", criterion.name());
+            assertEquals("Exactitude\nClarté", criterion.indicator());
+            assertEquals(25, criterion.weight());
+            assertEquals(List.of(List.of("Travail à améliorer"), List.of("Travail satisfaisant")),
+                    criterion.blocksByLevel());
+            assertEquals(List.of(new GridDocxImporter.Comment("Justification absente\nà préciser", 2),
+                    new GridDocxImporter.Comment("Seconde raison", 1)), criterion.comments());
+            assertThrows(IllegalArgumentException.class,
+                    () -> importer.importInto(db, targetEvaluation, grid, false));
+
+            importer.importInto(db, targetEvaluation, grid, true);
+            assertEquals(0, db.query("SELECT id FROM critere WHERE evaluation_id=? AND nom=?",
+                    targetEvaluation, "Ancien critère").size());
+            assertEquals(0, db.query("SELECT id FROM niveau WHERE evaluation_id=? AND nom=?",
+                    targetEvaluation, "Ancien niveau").size());
+            assertEquals(0, db.query("SELECT id FROM bloc WHERE texte=?", "Ancien bloc").size());
+            assertEquals(0, db.query("SELECT id FROM commentaire WHERE texte=?", "Ancien commentaire").size());
+            assertEquals(0, db.query("SELECT * FROM choix WHERE copie_id=?", targetCopy).size());
+            assertEquals(0, db.query("SELECT * FROM commentaire_choisi WHERE copie_id=?", targetCopy).size());
+            assertEquals(0, db.query("SELECT * FROM note WHERE copie_id=?", targetCopy).size());
+            assertEquals(1, db.query(
+                    "SELECT id FROM critere WHERE evaluation_id=? AND nom=?", targetEvaluation, "Qualité").size());
+            assertEquals(2, db.query(
+                    "SELECT id FROM bloc WHERE critere_id IN "
+                            + "(SELECT id FROM critere WHERE evaluation_id=?)", targetEvaluation).size());
+            assertEquals(2, db.query(
+                    "SELECT id FROM commentaire WHERE critere_id IN "
+                            + "(SELECT id FROM critere WHERE evaluation_id=?)", targetEvaluation).size());
         }
     }
 }

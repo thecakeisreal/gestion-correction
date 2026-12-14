@@ -152,3 +152,13 @@
     -fx-text-fill: #51667b;
     -fx-font-size: 12px;
 }
+
+.completion-warning {
+    -fx-padding: 8 10;
+    -fx-background-color: #fff1cc;
+    -fx-background-radius: 5;
+    -fx-border-color: #e6c45c;
+    -fx-border-radius: 5;
+    -fx-text-fill: #704b00;
+    -fx-font-weight: bold;
+}

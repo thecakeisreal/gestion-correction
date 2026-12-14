@@ -37,6 +37,10 @@ La base est chiffrée, mais `.env` contient la clé en clair : protégez ce fich
 
 Dans l'onglet de correction, cochez « Copie plagiée » pour attribuer zéro à la copie. Le document exporté ne contient alors que la mention de plagiat et la note zéro. Les notes, commentaires et autres données de correction restent enregistrés; décochez la case pour les réutiliser et retrouver la note calculée.
 
+## Importer et exporter une grille
+
+Dans l'onglet « Grille », « Exporter une grille vide » crée un document DOCX contenant les niveaux, critères, pondérations, blocs et modèles de commentaires, sans notes ni sélections de copie. « Importer une grille » accepte ce format ainsi que les grilles DOCX exportées pour une copie; dans ce dernier cas, seuls les commentaires présents dans le document sont importés. Si l'évaluation contient déjà une grille, l'import demande confirmation et remplace les critères, niveaux, blocs, commentaires, sélections et notes associées. Les déductions de l'évaluation sont conservées. L'import est indisponible lorsque la grille est verrouillée.
+
 ## Signaler un problème
 
 Utilisez les [issues GitHub](https://github.com/thecakeisreal/gestion-correction/issues) pour signaler un bogue ou demander une fonctionnalité. N'y publiez ni clé, ni données d'étudiants, ni autre information sensible.

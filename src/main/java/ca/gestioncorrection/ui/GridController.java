@@ -1,6 +1,8 @@
 package ca.gestioncorrection.ui;
 
 import ca.gestioncorrection.persistence.Database;
+import ca.gestioncorrection.service.DocxExporter;
+import ca.gestioncorrection.service.GridDocxImporter;
 import javafx.beans.binding.Bindings;
 import javafx.beans.binding.BooleanBinding;
 import javafx.beans.property.SimpleBooleanProperty;
@@ -8,9 +10,14 @@ import javafx.fxml.FXML;
 import javafx.scene.control.Button;
 import javafx.scene.control.Label;
 import javafx.scene.control.ListView;
+import javafx.stage.FileChooser;
 import javafx.stage.Stage;
 
+import java.io.File;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 
@@ -34,6 +41,8 @@ public class GridController extends ViewSupport {
     @FXML private Button modifyBlockButton;
     @FXML private Button resetBlocksButton;
     @FXML private Button gridLockButton;
+    @FXML private Button importGridButton;
+    @FXML private Button exportEmptyGridButton;
     private final SimpleBooleanProperty gridLocked = new SimpleBooleanProperty();
 
     /** Crée le contrôleur instancié par le chargeur FXML. */
@@ -64,6 +73,8 @@ public class GridController extends ViewSupport {
         modifyBlockButton.disableProperty().bind(gridReadOnly.or(noCriterion).or(noBlock));
         resetBlocksButton.disableProperty().bind(gridReadOnly.or(noCriterion).or(Bindings.isEmpty(blocks.getItems())));
         gridLockButton.disableProperty().bind(noEvaluation);
+        importGridButton.disableProperty().bind(noEvaluation.or(gridLocked));
+        exportEmptyGridButton.disableProperty().bind(noEvaluation);
         gridLockButton.textProperty().bind(Bindings.when(gridLocked)
                 .then("Déverrouiller la grille").otherwise("Verrouiller la grille"));
         criteria.getSelectionModel().selectedItemProperty().addListener((observable, oldValue, newValue) -> {
@@ -129,6 +140,68 @@ public class GridController extends ViewSupport {
     @FXML private void resetBlocks() { safe(this::deleteBlocks); }
     /** Verrouille ou déverrouille les modifications de la grille de l'évaluation courante. */
     @FXML private void toggleGridLock() { safe(this::toggleLock); }
+    /** Importe une grille DOCX après validation et confirmation du remplacement si nécessaire. */
+    @FXML private void importGrid() { safe(this::chooseAndImportGrid); }
+    /** Exporte un modèle DOCX sans sélections ni notes propres à une copie. */
+    @FXML private void exportEmptyGrid() { safe(this::chooseAndExportEmptyGrid); }
+
+    /** Choisit un document, le valide, puis remplace la grille de l'évaluation courante. */
+    private void chooseAndImportGrid() throws Exception {
+        long evaluation = main.evaluationId();
+        if (gridLocked.get()) {
+            throw new IllegalStateException("Déverrouillez la grille avant d'en importer une autre.");
+        }
+        FileChooser chooser = docxChooser("Importer une grille");
+        File selected = chooser.showOpenDialog(stage);
+        if (selected == null) return;
+        GridDocxImporter importer = new GridDocxImporter();
+        GridDocxImporter.Grid imported = importer.read(selected.toPath());
+        boolean hasExistingGrid = !db.query(
+                "SELECT 1 FROM critere WHERE evaluation_id=? UNION ALL "
+                        + "SELECT 1 FROM niveau WHERE evaluation_id=? LIMIT 1",
+                evaluation, evaluation).isEmpty();
+        if (hasExistingGrid && !confirm("Remplacer la grille",
+                "La grille existante, ses blocs, commentaires, sélections et notes associées seront supprimés. "
+                        + "Les déductions resteront intactes. Continuer ?")) {
+            return;
+        }
+        importer.importInto(db, evaluation, imported, hasExistingGrid);
+        main.refreshAll();
+        info("Grille importée.");
+    }
+
+    /** Choisit la destination et écrit un modèle vierge au format DOCX des grilles. */
+    private void chooseAndExportEmptyGrid() throws Exception {
+        main.evaluationId();
+        FileChooser chooser = docxChooser("Exporter une grille vide");
+        String name = text(main.currentEvaluation().data(), "nom")
+                .replaceAll("[<>:\"/\\\\|?*\\p{Cntrl}]", "_").trim();
+        chooser.setInitialFileName((name.isBlank() ? "Grille" : name) + " - grille vide.docx");
+        File selected = chooser.showSaveDialog(stage);
+        if (selected == null) return;
+        Path target = withDocxExtension(selected.toPath());
+        if (Files.exists(target) && !confirm("Remplacer le fichier",
+                "Le fichier existe déjà. Voulez-vous le remplacer ?")) {
+            return;
+        }
+        Path result = new DocxExporter(db).exportEmptyGrid(main.currentEvaluation().data(), target);
+        info("Grille vide exportée :\n" + result);
+    }
+
+    /** Crée un sélecteur de fichiers limité aux documents DOCX. */
+    private static FileChooser docxChooser(String title) {
+        FileChooser chooser = new FileChooser();
+        chooser.setTitle(title);
+        chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter("Document Word (*.docx)", "*.docx"));
+        return chooser;
+    }
+
+    /** Ajoute l'extension DOCX lorsque le sélecteur de fichiers ne l'a pas fournie. */
+    private static Path withDocxExtension(Path path) {
+        String filename = path.getFileName().toString();
+        return filename.toLowerCase(Locale.ROOT).endsWith(".docx")
+                ? path : path.resolveSibling(filename + ".docx");
+    }
 
     /** Crée ou modifie un critère et sélectionne le nouveau critère après son enregistrement. */
     private void editCriterion(boolean edit) throws Exception {
@@ -271,6 +344,7 @@ public class GridController extends ViewSupport {
         transaction(() -> deleteBlocksAndDependents("SELECT id FROM bloc WHERE critere_id=?", criterion));
         loadBlocks();
         main.refreshGrading();
+        main.refreshSummary();
     }
 
     /** Supprime le critère sélectionné et les données de correction qui lui sont rattachées. */

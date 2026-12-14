@@ -450,6 +450,7 @@ public class GradingController extends ViewSupport {
             db.endTransaction();
         }
         refresh();
+        main.refreshSummary();
     }
 
     /** Ajoute un commentaire et sa perte commune au critère sélectionné. */
@@ -596,6 +597,7 @@ public class GradingController extends ViewSupport {
                 deduction.id(), main.evaluationId());
         loadDeductions(main.selectedCopy(), main.evaluationId());
         loadCopyTotal(main.selectedCopy(), main.evaluationId());
+        main.refreshSummary();
     }
 
     /** Supprime la déduction sélectionnée et ses personnalisations liées dans une transaction. */
@@ -628,6 +630,7 @@ public class GradingController extends ViewSupport {
         }
         loadDeductions(main.selectedCopy(), evaluation);
         loadCopyTotal(main.selectedCopy(), evaluation);
+        main.refreshSummary();
     }
 
     /** Active ou retire une déduction pour la copie courante. */
@@ -647,6 +650,7 @@ public class GradingController extends ViewSupport {
         }
         loadDeductions(copy, main.evaluationId());
         loadCopyTotal(copy, main.evaluationId());
+        main.refreshSummary();
     }
 
     /** Définit une perte locale ou rétablit la valeur commune de la déduction sélectionnée. */
@@ -669,6 +673,7 @@ public class GradingController extends ViewSupport {
                 value.isEmpty() ? null : decimal(value, true), copy.id(), deduction.id());
         loadDeductions(copy, main.evaluationId());
         loadCopyTotal(copy, main.evaluationId());
+        main.refreshSummary();
     }
 
     /** Enregistre ou efface les points du critère dès que le champ est modifié. */

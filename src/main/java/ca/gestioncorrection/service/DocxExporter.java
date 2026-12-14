@@ -106,6 +106,33 @@ public final class DocxExporter {
         }
     }
 
+    /**
+     * Exporte les définitions de la grille sans notes, choix ni déductions de copie.
+     * @param evaluation ligne SQLite de l'évaluation
+     * @param destination fichier DOCX de destination
+     * @return chemin du document créé
+     * @throws Exception si la destination ou la grille est invalide
+     */
+    public Path exportEmptyGrid(Map<String, Object> evaluation, Path destination) throws Exception {
+        Path target = destination.toAbsolutePath().normalize();
+        Path targetDir = target.getParent();
+        if (targetDir == null || !Files.isDirectory(targetDir)) {
+            throw new IllegalArgumentException("Le dossier de destination doit exister.");
+        }
+        Path temp = Files.createTempFile(targetDir, ".grille-vide-", ".tmp");
+        try {
+            try (XWPFDocument doc = new XWPFDocument()) {
+                setLandscape(doc);
+                writeEmptyGridDocument(doc, evaluation, ((Number) evaluation.get("id")).longValue());
+                try (OutputStream out = Files.newOutputStream(temp)) { doc.write(out); }
+            }
+            Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING);
+            return target;
+        } finally {
+            Files.deleteIfExists(temp);
+        }
+    }
+
     /** Écrit la grille et la note calculée d'une copie sans signalement de plagiat. */
     private void writeGradedDocument(XWPFDocument doc, Map<String, Object> evaluation,
                                      long evalId, long copyId) throws Exception {
@@ -120,7 +147,7 @@ public final class DocxExporter {
         List<Map<String, Object>> levels = db.query(
                 "SELECT * FROM niveau WHERE evaluation_id=? ORDER BY minimum, id", evalId);
         if (criteria.isEmpty()) line(doc, "Aucun critère défini.", false);
-        writeTable(doc, criteria, levels, copyId);
+        writeTable(doc, criteria, levels, copyId, false);
         Map<String, Object> criterionTotal = db.query(
                 "SELECT COALESCE(SUM(points),0) total FROM note WHERE copie_id=? "
                         + "AND cible LIKE 'C:%'", copyId).get(0);
@@ -140,9 +167,27 @@ public final class DocxExporter {
         line(doc, "Note totale : " + formatNumber(total) + " points", true);
     }
 
+    /** Écrit le modèle de grille sans données propres à une copie. */
+    private void writeEmptyGridDocument(XWPFDocument doc, Map<String, Object> evaluation,
+                                        long evalId) throws Exception {
+        line(doc, "Grille de correction — " + evaluation.get("nom"), true);
+        List<Map<String, Object>> courses = db.query(
+                "SELECT nom FROM cours WHERE id=?", evaluation.get("cours_id"));
+        if (courses.isEmpty()) {
+            throw new IllegalArgumentException("Le cours associé à cette évaluation est introuvable.");
+        }
+        line(doc, "Cours : " + text(courses.get(0), "nom"), false);
+        List<Map<String, Object>> criteria = db.query(
+                "SELECT * FROM critere WHERE evaluation_id=? ORDER BY region,id", evalId);
+        List<Map<String, Object>> levels = db.query(
+                "SELECT * FROM niveau WHERE evaluation_id=? ORDER BY minimum,id", evalId);
+        if (criteria.isEmpty()) line(doc, "Aucun critère défini.", false);
+        writeTable(doc, criteria, levels, 0, true);
+    }
+
     /** Écrit une ligne par critère, avec une colonne pour chaque niveau et une pour les commentaires. */
     private void writeTable(XWPFDocument doc, List<Map<String, Object>> criteria,
-                            List<Map<String, Object>> levels, long copyId) throws Exception {
+                            List<Map<String, Object>> levels, long copyId, boolean emptyGrid) throws Exception {
         List<String> headers = new ArrayList<>(List.of("Critère", "Indicateur", "Points\n(obtenus / pondération)"));
         for (Map<String, Object> level : levels) {
             headers.add(Objects.toString(level.get("nom"), "") + "\n["
@@ -168,7 +213,7 @@ public final class DocxExporter {
             String criterionLabel = text(criterion, "nom");
             if (!region.isBlank()) {
                 criterionLabel = region + " — " + criterionLabel;
-                if (!region.equals(lastRegion)) {
+                if (!emptyGrid && !region.equals(lastRegion)) {
                     criterionLabel = "Points de la région : " + score(copyId, "R:" + region)
                             + "\n" + criterionLabel;
                 }
@@ -176,7 +221,9 @@ public final class DocxExporter {
             lastRegion = region;
             setCellText(row.getCell(0), criterionLabel, false);
             setIndicatorCell(row.getCell(1), text(criterion, "indicateur"));
-            setCellText(row.getCell(2), criterionPoints(copyId, criterionId, criterion), false);
+            setCellText(row.getCell(2), emptyGrid
+                    ? "— / " + formatNumber(criterion.get("ponderation"))
+                    : criterionPoints(copyId, criterionId, criterion), false);
 
             Map<Long, List<Map<String, Object>>> blocksByLevel = new HashMap<>();
             for (Map<String, Object> block : db.query(
@@ -186,9 +233,11 @@ public final class DocxExporter {
                 blocksByLevel.computeIfAbsent(levelId, key -> new ArrayList<>()).add(block);
             }
             Set<Long> selected = new HashSet<>();
-            for (Map<String, Object> choice : db.query(
-                    "SELECT bloc_id FROM choix WHERE copie_id=? AND critere_id=?", copyId, criterionId)) {
-                selected.add(((Number) choice.get("bloc_id")).longValue());
+            if (!emptyGrid) {
+                for (Map<String, Object> choice : db.query(
+                        "SELECT bloc_id FROM choix WHERE copie_id=? AND critere_id=?", copyId, criterionId)) {
+                    selected.add(((Number) choice.get("bloc_id")).longValue());
+                }
             }
             for (int index = 0; index < levels.size(); index++) {
                 long levelId = ((Number) levels.get(index).get("id")).longValue();
@@ -196,14 +245,21 @@ public final class DocxExporter {
             }
 
             List<String> comments = new ArrayList<>();
-            for (Map<String, Object> comment : db.query(
-                    "SELECT c.texte,c.perte,cc.perte_override FROM commentaire_choisi cc "
-                            + "JOIN commentaire c ON c.id=cc.commentaire_id "
-                            + "WHERE cc.copie_id=? AND c.critere_id=? ORDER BY c.id",
-                    copyId, criterionId)) {
-                Object override = comment.get("perte_override");
-                Object loss = override == null ? comment.get("perte") : override;
-                comments.add(formatLoss(loss) + " " + text(comment, "texte"));
+            if (emptyGrid) {
+                for (Map<String, Object> comment : db.query(
+                        "SELECT texte,perte FROM commentaire WHERE critere_id=? ORDER BY id", criterionId)) {
+                    comments.add(formatLoss(comment.get("perte")) + " " + text(comment, "texte"));
+                }
+            } else {
+                for (Map<String, Object> comment : db.query(
+                        "SELECT c.texte,c.perte,cc.perte_override FROM commentaire_choisi cc "
+                                + "JOIN commentaire c ON c.id=cc.commentaire_id "
+                                + "WHERE cc.copie_id=? AND c.critere_id=? ORDER BY c.id",
+                        copyId, criterionId)) {
+                    Object override = comment.get("perte_override");
+                    Object loss = override == null ? comment.get("perte") : override;
+                    comments.add(formatLoss(loss) + " " + text(comment, "texte"));
+                }
             }
             setCellText(row.getCell(headers.size() - 1), String.join("\n", comments), false);
             setColumnWidths(row, levels.size());

@@ -47,6 +47,7 @@ public class Main extends Application {
         stage.setScene(new Scene(root, 1400, 800));
         stage.setMinWidth(1000);
         stage.setMinHeight(650);
+        stage.setMaximized(true);
         stage.show();
     }
 

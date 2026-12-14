@@ -36,6 +36,9 @@
                             <MenuItem fx:id="addEvaluationButton" id="addEvaluationButton" text="Ajouter une évaluation" onAction="#addEvaluation"/>
                             <MenuItem fx:id="editEvaluationButton" id="editEvaluationButton" text="Modifier l'évaluation" onAction="#editEvaluation"/>
                             <SeparatorMenuItem/>
+                            <MenuItem fx:id="assignedCopiesButton" id="assignedCopiesButton"
+                                      text="Rechercher les copies par commentaire ou bloc"
+                                      onAction="#showAssignedCopies"/>
                             <MenuItem fx:id="editPathsButton" id="editPathsButton" text="Dossiers" onAction="#editPaths"/>
                         </items>
                     </Menu>
@@ -49,11 +52,12 @@
         </VBox>
     </top>
     <center>
-        <TabPane tabClosingPolicy="UNAVAILABLE">
+        <TabPane fx:id="mainTabs" tabClosingPolicy="UNAVAILABLE">
             <tabs>
                 <Tab text="Grille"><content><fx:include fx:id="gridView" source="grid-view.fxml"/></content></Tab>
-                <Tab text="Copies"><content><fx:include fx:id="copiesView" source="copies-view.fxml"/></content></Tab>
+                <Tab fx:id="copiesTab" text="Copies"><content><fx:include fx:id="copiesView" source="copies-view.fxml"/></content></Tab>
                 <Tab text="Correction et export"><content><fx:include fx:id="gradingView" source="grading-view.fxml"/></content></Tab>
+                <Tab text="Résumé"><content><fx:include fx:id="summaryView" source="summary-view.fxml"/></content></Tab>
             </tabs>
         </TabPane>
     </center>
