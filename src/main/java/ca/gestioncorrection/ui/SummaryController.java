@@ -11,6 +11,7 @@ import javafx.scene.control.TableView;
 import javafx.stage.Stage;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -108,10 +109,11 @@ public class SummaryController extends ViewSupport {
                 "SELECT COALESCE(SUM(ponderation),0) total FROM critere WHERE evaluation_id=?",
                 evaluation.id()).get(0).get("total").toString());
         List<Map<String, Object>> copies = db.query(
-                "SELECT cp.id,cp.dossier,cp.nom,cp.prenom,cp.da,cp.plagiat,"
+                "SELECT cp.id,cp.dossier,cp.nom,cp.prenom,cp.da,cp.anonyme,cp.plagiat,"
                         + "COALESCE((SELECT SUM(CASE WHEN c.mode_points='INDICATEUR' THEN "
                         + "COALESCE((SELECT SUM(n.points) FROM note n JOIN indicateur i "
-                        + "ON n.cible='I:'||i.id WHERE n.copie_id=cp.id AND i.critere_id=c.id),0) "
+                        + "ON n.cible='I:'||c.id||':'||i.id WHERE n.copie_id=cp.id "
+                        + "AND i.critere_id=COALESCE(c.rubrique_id,c.id)),0) "
                         + "ELSE COALESCE((SELECT n.points FROM note n WHERE n.copie_id=cp.id "
                         + "AND n.cible='C:'||c.id),0) END) FROM critere c "
                         + "WHERE c.evaluation_id=cp.evaluation_id),0) score,"
@@ -121,14 +123,18 @@ public class SummaryController extends ViewSupport {
                         + "(SELECT COUNT(*) FROM critere c WHERE c.evaluation_id=cp.evaluation_id) criterion_count,"
                         + "CASE WHEN EXISTS (SELECT 1 FROM critere c WHERE c.evaluation_id=cp.evaluation_id "
                         + "AND (EXISTS (SELECT 1 FROM serie_bloc sb JOIN indicateur i "
-                        + "ON i.id=sb.indicateur_id WHERE i.critere_id=c.id AND NOT EXISTS "
-                        + "(SELECT 1 FROM choix ch WHERE ch.copie_id=cp.id AND ch.serie_id=sb.id)) "
+                        + "ON i.id=sb.indicateur_id WHERE i.critere_id=COALESCE(c.rubrique_id,c.id) "
+                        + "AND NOT EXISTS (SELECT 1 FROM choix ch WHERE ch.copie_id=cp.id "
+                        + "AND ch.critere_id=c.id AND ch.serie_id=sb.id)) "
                         + "OR (c.mode_points='CRITERE' AND NOT EXISTS (SELECT 1 FROM note n "
                         + "WHERE n.copie_id=cp.id AND n.cible='C:'||c.id)) "
                         + "OR (c.mode_points='INDICATEUR' AND EXISTS (SELECT 1 FROM indicateur i "
-                        + "WHERE i.critere_id=c.id AND NOT EXISTS (SELECT 1 FROM note n "
-                        + "WHERE n.copie_id=cp.id AND n.cible='I:'||i.id))))) THEN 1 ELSE 0 END criteria_incomplete "
-                        + "FROM copie cp WHERE cp.evaluation_id=? ORDER BY cp.nom,cp.prenom,cp.dossier",
+                        + "WHERE i.critere_id=COALESCE(c.rubrique_id,c.id) AND NOT EXISTS (SELECT 1 FROM note n "
+                        + "WHERE n.copie_id=cp.id AND n.cible='I:'||c.id||':'||i.id))))) "
+                        + "THEN 1 ELSE 0 END criteria_incomplete "
+                        + "FROM copie cp WHERE cp.evaluation_id=? ORDER BY "
+                        + "CASE WHEN cp.anonyme=1 THEN cp.dossier ELSE cp.nom END,"
+                        + "CASE WHEN cp.anonyme=1 THEN cp.dossier ELSE cp.prenom END,cp.dossier",
                 evaluation.id());
         Map<Long, List<String>> deductionDetails = new HashMap<>();
         for (Map<String, Object> detail : db.query(
@@ -145,18 +151,21 @@ public class SummaryController extends ViewSupport {
             BigDecimal score = new BigDecimal(copy.get("score").toString());
             BigDecimal deduction = new BigDecimal(copy.get("deductions").toString());
             boolean plagiarized = number(copy, "plagiat") != 0;
+            boolean anonymous = number(copy, "anonyme") != 0;
             BigDecimal finalScore = plagiarized ? BigDecimal.ZERO : score.subtract(deduction);
-            String student = text(copy, "nom").isBlank() && text(copy, "prenom").isBlank()
-                    ? text(copy, "dossier")
-                    : text(copy, "nom") + (text(copy, "prenom").isBlank()
-                            ? "" : ", " + text(copy, "prenom"));
+            String student = anonymous ? text(copy, "dossier")
+                    : text(copy, "nom").isBlank() && text(copy, "prenom").isBlank()
+                            ? text(copy, "dossier")
+                            : text(copy, "nom") + (text(copy, "prenom").isBlank()
+                                    ? "" : ", " + text(copy, "prenom"));
             String status = plagiarized ? "Plagiat"
                     : number(copy, "criterion_count") > 0 && number(copy, "criteria_incomplete") == 0
                             ? "Corrigée" : "À corriger";
             List<String> details = deductionDetails.getOrDefault(number(copy, "id"), List.of());
-            rows.add(new SummaryRow(number(copy, "id"), student, text(copy, "da"), formatNumber(score),
+            rows.add(new SummaryRow(number(copy, "id"), student, anonymous ? "" : text(copy, "da"),
+                    formatWithPercentage(score, maximum),
                     formatNumber(deduction), details.isEmpty() ? "Aucune" : String.join("\n", details),
-                    formatNumber(finalScore), status));
+                    formatWithPercentage(finalScore, maximum), status));
         }
         summaryTable.getItems().setAll(rows);
         long incompleteCopies = copies.stream()
@@ -171,5 +180,16 @@ public class SummaryController extends ViewSupport {
         }
         summaryInfo.setText(rows.size() + " copie(s) — notes en points sur "
                 + formatNumber(maximum) + ". Les déductions sont affichées séparément.");
+    }
+
+    /** Affiche les points et leur pourcentage du maximum lorsque celui-ci est positif. */
+    private static String formatWithPercentage(BigDecimal score, BigDecimal maximum) {
+        String formattedScore = formatNumber(score);
+        if (maximum.signum() <= 0) {
+            return formattedScore;
+        }
+        BigDecimal percentage = score.multiply(BigDecimal.valueOf(100))
+                .divide(maximum, 1, RoundingMode.HALF_UP).stripTrailingZeros();
+        return formattedScore + " (" + formatNumber(percentage) + " %)";
     }
 }

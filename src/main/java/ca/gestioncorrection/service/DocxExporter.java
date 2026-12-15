@@ -153,7 +153,8 @@ public final class DocxExporter {
         Map<String, Object> criterionTotal = db.query(
                 "SELECT COALESCE(SUM(CASE WHEN c.mode_points='INDICATEUR' THEN "
                         + "COALESCE((SELECT SUM(n.points) FROM note n JOIN indicateur i "
-                        + "ON n.cible='I:'||i.id WHERE n.copie_id=? AND i.critere_id=c.id),0) "
+                        + "ON n.cible='I:'||c.id||':'||i.id WHERE n.copie_id=? "
+                        + "AND i.critere_id=COALESCE(c.rubrique_id,c.id)),0) "
                         + "ELSE COALESCE((SELECT n.points FROM note n WHERE n.copie_id=? "
                         + "AND n.cible='C:'||c.id),0) END),0) total "
                         + "FROM critere c WHERE c.evaluation_id=?",
@@ -207,6 +208,7 @@ public final class DocxExporter {
         XWPFTable table = doc.createTable(1, headers.size());
         table.setWidth("100%");
         table.setTableAlignment(TableRowAlign.CENTER);
+        ensureCellCount(table.getRow(0), headers.size());
         setColumnWidths(table, levels.size());
         for (int column = 0; column < headers.size(); column++) {
             XWPFTableCell cell = table.getRow(0).getCell(column);
@@ -218,7 +220,8 @@ public final class DocxExporter {
         for (Map<String, Object> criterion : criteria) {
             long criterionId = ((Number) criterion.get("id")).longValue();
             List<Map<String, Object>> indicators = db.query(
-                    "SELECT * FROM indicateur WHERE critere_id=? ORDER BY ordre,id", criterionId);
+                    "SELECT * FROM indicateur WHERE critere_id=? ORDER BY ordre,id",
+                    rubricId(criterion));
             if (indicators.isEmpty()) {
                 throw new IllegalStateException("Le critère ne contient aucun indicateur.");
             }
@@ -242,21 +245,24 @@ public final class DocxExporter {
             List<String> comments = new ArrayList<>();
             if (emptyGrid) {
                 for (Map<String, Object> comment : db.query(
-                        "SELECT texte,perte FROM commentaire WHERE critere_id=? ORDER BY id", criterionId)) {
+                        "SELECT texte,perte FROM commentaire WHERE critere_id=? ORDER BY id",
+                        rubricId(criterion))) {
                     comments.add(formatLoss(comment.get("perte")) + " " + text(comment, "texte"));
                 }
             } else {
                 for (Map<String, Object> comment : db.query(
                         "SELECT c.texte,c.perte,cc.perte_override FROM commentaire_choisi cc "
                                 + "JOIN commentaire c ON c.id=cc.commentaire_id "
-                                + "WHERE cc.copie_id=? AND c.critere_id=? ORDER BY c.id",
-                        copyId, criterionId)) {
+                                + "WHERE cc.copie_id=? AND cc.critere_id=? AND c.critere_id=? ORDER BY c.id",
+                        copyId, criterionId, rubricId(criterion))) {
                     Object override = comment.get("perte_override");
                     Object loss = override == null ? comment.get("perte") : override;
                     comments.add(formatLoss(loss) + " " + text(comment, "texte"));
                 }
             }
             List<XWPFTableRow> criterionRows = new ArrayList<>();
+            boolean indicatorPoints = "INDICATEUR".equals(text(criterion, "mode_points"))
+                    && indicators.stream().anyMatch(indicator -> indicator.get("ponderation") != null);
             for (int indicatorIndex = 0; indicatorIndex < indicators.size(); indicatorIndex++) {
                 Map<String, Object> indicator = indicators.get(indicatorIndex);
                 List<Map<String, Object>> series = db.query(
@@ -268,14 +274,22 @@ public final class DocxExporter {
                 for (int seriesIndex = 0; seriesIndex < series.size(); seriesIndex++) {
                     Map<String, Object> seriesDefinition = series.get(seriesIndex);
                     XWPFTableRow row = table.createRow();
+                    ensureCellCount(row, headers.size());
                     boolean firstCriterionRow = criterionRows.isEmpty();
                     setCellText(row.getCell(0), firstCriterionRow ? criterionLabel : "", false);
                     setIndicatorCell(row.getCell(1), indicator, seriesIndex == 0);
                     setVerticalMerge(row.getCell(1), seriesIndex == 0);
-                    setCellText(row.getCell(2), firstCriterionRow
-                            ? emptyGrid ? "— / " + formatNumber(criterion.get("ponderation"))
-                                    : criterionPoints(copyId, criterionId, criterion)
-                            : "", false);
+                    String points = indicatorPoints
+                            ? seriesIndex == 0
+                                    ? indicatorPoints(copyId, criterionId, criterion, indicator,
+                                            indicatorIndex, emptyGrid)
+                                    : ""
+                            : firstCriterionRow
+                                    ? emptyGrid ? "— / " + formatNumber(criterion.get("ponderation"))
+                                            : criterionPoints(copyId, criterionId, criterion)
+                                    : "";
+                    setCellText(row.getCell(2), points, false);
+                    if (indicatorPoints) setVerticalMerge(row.getCell(2), seriesIndex == 0);
                     Map<Long, List<Map<String, Object>>> blocksByLevel = new HashMap<>();
                     for (Map<String, Object> block : db.query(
                             "SELECT b.*,n.minimum FROM bloc b JOIN niveau n ON n.id=b.niveau_id "
@@ -296,7 +310,9 @@ public final class DocxExporter {
                 }
             }
             if (criterionRows.size() > 1) {
-                int[] mergedColumns = {0, 2, headers.size() - 1};
+                int[] mergedColumns = indicatorPoints
+                        ? new int[]{0, headers.size() - 1}
+                        : new int[]{0, 2, headers.size() - 1};
                 for (int column : mergedColumns) {
                     for (int rowIndex = 0; rowIndex < criterionRows.size(); rowIndex++) {
                         XWPFTableCell cell = criterionRows.get(rowIndex).getCell(column);
@@ -312,7 +328,10 @@ public final class DocxExporter {
         int[] weights = columnWeights(levelCount);
         int total = 0;
         for (int weight : weights) total += weight;
-        for (XWPFTableRow row : table.getRows()) setColumnWidths(row, weights, total);
+        for (XWPFTableRow row : table.getRows()) {
+            ensureCellCount(row, weights.length);
+            setColumnWidths(row, weights, total);
+        }
     }
 
     private static void setColumnWidths(XWPFTableRow row, int levelCount) {
@@ -336,6 +355,12 @@ public final class DocxExporter {
         for (int column = 0; column < weights.length; column++) {
             row.getCell(column).setWidth(String.format(Locale.ROOT, "%.2f%%", weights[column] * 100.0 / total));
         }
+    }
+
+    /** Aligne chaque ligne exportée sur le nombre de colonnes défini par l'en-tête. */
+    private static void ensureCellCount(XWPFTableRow row, int columnCount) {
+        while (row.getTableCells().size() < columnCount) row.addNewTableCell();
+        while (row.getTableCells().size() > columnCount) row.removeCell(row.getTableCells().size() - 1);
     }
 
     /** Remplace le contenu d'une cellule et conserve les retours à la ligne. */
@@ -394,12 +419,12 @@ public final class DocxExporter {
 
     private String criterionPoints(long copyId, long criterionId, Map<String, Object> criterion)
             throws Exception {
+        long rubricId = rubricId(criterion);
         List<Map<String, Object>> points = db.query(
-                "SELECT COALESCE(SUM(n.points),0) total,COUNT(n.cible) entered,"
-                        + "(SELECT COUNT(*) FROM indicateur WHERE critere_id=?) indicators "
-                        + "FROM note n JOIN indicateur i ON n.cible='I:'||i.id "
-                        + "WHERE n.copie_id=? AND i.critere_id=?",
-                criterionId, copyId, criterionId);
+                "SELECT COALESCE(SUM(n.points),0) total,COUNT(n.cible) entered,COUNT(i.id) indicators "
+                        + "FROM indicateur i LEFT JOIN note n ON n.copie_id=? "
+                        + "AND n.cible='I:'||?||':'||i.id WHERE i.critere_id=?",
+                copyId, criterionId, rubricId);
         String earned;
         if ("INDICATEUR".equals(text(criterion, "mode_points"))) {
             Map<String, Object> row = points.get(0);
@@ -411,6 +436,28 @@ public final class DocxExporter {
             earned = criterionNote.isEmpty() ? "—" : formatNumber(criterionNote.get(0).get("points"));
         }
         return earned + " / " + formatNumber(criterion.get("ponderation"));
+    }
+
+    /** Exporte la note et le maximum propres à un indicateur quand ils sont configurés. */
+    private String indicatorPoints(long copyId, long criterionId, Map<String, Object> criterion,
+                                   Map<String, Object> indicator, int indicatorIndex,
+                                   boolean emptyGrid) throws Exception {
+        Object maximum = indicator.get("ponderation");
+        if (maximum == null) {
+            if (indicatorIndex > 0) return "";
+            return emptyGrid ? "— / " + formatNumber(criterion.get("ponderation"))
+                    : criterionPoints(copyId, criterionId, criterion);
+        }
+        String earned = emptyGrid ? "—" : score(copyId,
+                "I:" + criterionId + ":" + indicator.get("id"));
+        return (earned.equals("non saisis") ? "—" : earned) + " / " + formatNumber(maximum);
+    }
+
+    /** Retourne le critère propriétaire des indicateurs, séries et commentaires partagés. */
+    private static long rubricId(Map<String, Object> criterion) {
+        Object linkedId = criterion.get("rubrique_id");
+        return linkedId instanceof Number number
+                ? number.longValue() : ((Number) criterion.get("id")).longValue();
     }
 
     /** Configure une page lettre en orientation paysage avec des marges adaptées au tableau. */

@@ -176,12 +176,12 @@ class WorkflowTest {
                     evaluationId, "copie", "copie", "Élève", "Test");
             db.insert("INSERT INTO choix(copie_id,critere_id,bloc_id) VALUES(?,?,?)",
                     copyId, criterionId, blockId);
-            db.insert("INSERT INTO commentaire_choisi(copie_id,commentaire_id) VALUES(?,?)",
-                    copyId, commentId);
+            db.insert("INSERT INTO commentaire_choisi(copie_id,critere_id,commentaire_id) VALUES(?,?,?)",
+                    copyId, criterionId, commentId);
             db.insert("INSERT INTO note(copie_id,cible,points) VALUES(?,?,?)",
                     copyId, "C:" + criterionId, 5);
             db.insert("INSERT INTO note(copie_id,cible,points) VALUES(?,?,?)",
-                    copyId, "I:" + indicatorId, 5);
+                    copyId, "I:" + criterionId + ":" + indicatorId, 5);
             db.insert("INSERT INTO note(copie_id,cible,points) VALUES(?,?,?)",
                     copyId, "R:Région", 5);
             long deductionId = db.insert(
@@ -309,6 +309,7 @@ class WorkflowTest {
         long copy;
         long criterion;
         long comment;
+        long indicator;
         try (Database db = new Database(databaseFile, TEST_KEY)) {
             long evaluation = evaluation(db, temp, temp);
             copy = db.insert("INSERT INTO copie(evaluation_id,dossier,original) VALUES(?,?,?)",
@@ -317,6 +318,8 @@ class WorkflowTest {
                     evaluation, "Niveau", 0, 100);
             criterion = db.insert("INSERT INTO critere(evaluation_id,region,nom,indicateur,ponderation) VALUES(?,?,?,?,?)",
                     evaluation, "", "Critère", "Indicateur", 10);
+            indicator = ((Number) db.query("SELECT id FROM indicateur WHERE critere_id=?", criterion)
+                    .get(0).get("id")).longValue();
             long block = db.insert("INSERT INTO bloc(critere_id,niveau_id,texte) VALUES(?,?,?)",
                     criterion, level, "Bloc");
             comment = 41;
@@ -331,6 +334,8 @@ class WorkflowTest {
                     comment, block, "Commentaire hérité", 2);
             db.execute("INSERT INTO commentaire_choisi(copie_id,commentaire_id,perte_override) VALUES(?,?,?)",
                     copy, comment, 3);
+            db.execute("INSERT INTO note(copie_id,cible,points) VALUES(?,?,?)",
+                    copy, "I:" + indicator, 6);
         }
 
         try (Database db = new Database(databaseFile, TEST_KEY)) {
@@ -342,6 +347,12 @@ class WorkflowTest {
             assertEquals(3.0, ((Number) db.query(
                     "SELECT perte_override FROM commentaire_choisi WHERE copie_id=? AND commentaire_id=?",
                     copy, comment).get(0).get("perte_override")).doubleValue());
+            assertEquals(criterion, ((Number) db.query(
+                    "SELECT critere_id FROM commentaire_choisi WHERE copie_id=? AND commentaire_id=?",
+                    copy, comment).get(0).get("critere_id")).longValue());
+            assertEquals(6.0, ((Number) db.query(
+                    "SELECT points FROM note WHERE copie_id=? AND cible=?",
+                    copy, "I:" + criterion + ":" + indicator).get(0).get("points")).doubleValue());
             assertTrue(db.query("PRAGMA foreign_key_check").isEmpty());
         }
     }
@@ -587,7 +598,8 @@ class WorkflowTest {
                     c, "Justification absente\nà préciser", 2);
             db.insert("INSERT INTO choix(copie_id,critere_id,bloc_id) VALUES(?,?,?)", copy, c, b);
             db.insert("INSERT INTO choix(copie_id,critere_id,bloc_id) VALUES(?,?,?)", copy, c, secondBlock);
-            db.insert("INSERT INTO commentaire_choisi(copie_id,commentaire_id,perte_override) VALUES(?,?,?)", copy, comment, 3);
+            db.insert("INSERT INTO commentaire_choisi(copie_id,critere_id,commentaire_id,perte_override) "
+                            + "VALUES(?,?,?,?)", copy, c, comment, 3);
             db.insert("INSERT INTO note(copie_id,cible,points) VALUES(?,?,?)", copy, "R:Analyse", 18);
             db.insert("INSERT INTO note(copie_id,cible,points) VALUES(?,?,?)", copy, "C:" + c, 7);
             long deduction = db.insert("INSERT INTO deduction(evaluation_id,texte,perte) VALUES(?,?,?)",
@@ -730,8 +742,8 @@ class WorkflowTest {
                     sourceCriterion, "Seconde raison", 1);
             db.execute("INSERT INTO choix(copie_id,critere_id,bloc_id) VALUES(?,?,?)",
                     sourceCopy, sourceCriterion, upperBlock);
-            db.execute("INSERT INTO commentaire_choisi(copie_id,commentaire_id) VALUES(?,?)",
-                    sourceCopy, firstComment);
+            db.execute("INSERT INTO commentaire_choisi(copie_id,critere_id,commentaire_id) VALUES(?,?,?)",
+                    sourceCopy, sourceCriterion, firstComment);
             db.execute("INSERT INTO note(copie_id,cible,points) VALUES(?,?,?)",
                     sourceCopy, "C:" + sourceCriterion, 7);
 
@@ -752,8 +764,8 @@ class WorkflowTest {
                     oldCriterion, "Ancien commentaire", 1);
             db.execute("INSERT INTO choix(copie_id,critere_id,bloc_id) VALUES(?,?,?)",
                     targetCopy, oldCriterion, oldBlock);
-            db.execute("INSERT INTO commentaire_choisi(copie_id,commentaire_id) VALUES(?,?)",
-                    targetCopy, oldComment);
+            db.execute("INSERT INTO commentaire_choisi(copie_id,critere_id,commentaire_id) VALUES(?,?,?)",
+                    targetCopy, oldCriterion, oldComment);
             db.execute("INSERT INTO note(copie_id,cible,points) VALUES(?,?,?)",
                     targetCopy, "C:" + oldCriterion, 8);
 
@@ -881,6 +893,57 @@ class WorkflowTest {
             assertEquals(3, db.query("SELECT sb.id FROM serie_bloc sb JOIN indicateur i "
                     + "ON i.id=sb.indicateur_id WHERE i.critere_id=?", importedCriterion).size());
             assertEquals(4, db.query("SELECT id FROM bloc WHERE critere_id=?", importedCriterion).size());
+        }
+    }
+
+    /** Vérifie les pondérations par indicateur de la grille fournie et les dimensions exportées. */
+    @Test void importsIndicatorPointsFromSampleGridAndExportsConsistentTableRows() throws Exception {
+        Path source = temp.resolve("Grille.docx");
+        try (var fixture = WorkflowTest.class.getResourceAsStream("/Grille.docx")) {
+            assertNotNull(fixture);
+            Files.copy(fixture, source);
+        }
+
+        GridDocxImporter importer = new GridDocxImporter();
+        GridDocxImporter.Grid grid = importer.read(source);
+        GridDocxImporter.Criterion first = grid.criteria().get(0);
+        assertEquals("INDICATEUR", first.pointsMode());
+        assertEquals(14.0, first.weight());
+        assertEquals(List.of(8.0, 6.0),
+                first.indicators().stream().map(GridDocxImporter.Indicator::weight).toList());
+        GridDocxImporter.Criterion last = grid.criteria().get(grid.criteria().size() - 1);
+        assertEquals(15.0, last.weight());
+        assertEquals(List.of(2.0, 5.0, 3.0, 5.0),
+                last.indicators().stream().map(GridDocxImporter.Indicator::weight).toList());
+
+        try (Database db = new Database(temp.resolve("indicator-points.db"), TEST_KEY)) {
+            long evaluationId = evaluation(db, temp, temp);
+            importer.importInto(db, evaluationId, grid, false);
+            long firstCriterionId = ((Number) db.query(
+                    "SELECT id FROM critere WHERE evaluation_id=? ORDER BY id LIMIT 1", evaluationId)
+                    .get(0).get("id")).longValue();
+            assertEquals(14.0, ((Number) db.query(
+                    "SELECT ponderation FROM critere WHERE id=?", firstCriterionId).get(0).get("ponderation"))
+                    .doubleValue());
+            assertEquals(List.of(8.0, 6.0), db.query(
+                    "SELECT ponderation FROM indicateur WHERE critere_id=? ORDER BY ordre,id", firstCriterionId)
+                    .stream().map(row -> ((Number) row.get("ponderation")).doubleValue()).toList());
+
+            Map<String, Object> evaluation = db.query(
+                    "SELECT * FROM evaluation WHERE id=?", evaluationId).get(0);
+            Path exported = new DocxExporter(db).exportEmptyGrid(evaluation, temp.resolve("indicator-points.docx"));
+            try (XWPFDocument document = new XWPFDocument(Files.newInputStream(exported))) {
+                XWPFTable table = document.getTables().get(0);
+                int columnCount = table.getRow(0).getTableCells().size();
+                assertEquals(8, columnCount);
+                assertEquals(17, table.getRows().size());
+                assertTrue(table.getRows().stream()
+                        .allMatch(row -> row.getTableCells().size() == columnCount));
+            }
+            GridDocxImporter.Criterion roundTrip = importer.read(exported).criteria().get(0);
+            assertEquals(14.0, roundTrip.weight());
+            assertEquals(List.of(8.0, 6.0),
+                    roundTrip.indicators().stream().map(GridDocxImporter.Indicator::weight).toList());
         }
     }
 
@@ -1123,6 +1186,68 @@ class WorkflowTest {
                 IllegalArgumentException.class, () -> new GridDocxImporter().read(file));
         assertTrue(error.getMessage().contains("En-têtes de grille invalides"));
         assertTrue(error.getMessage().contains("Critère"));
+    }
+
+    /** Vérifie qu'une exportation répète la même définition pour chaque critère lié. */
+    @Test void exportsLinkedCriteriaWithSharedRubric() throws Exception {
+        try (Database db = new Database(temp.resolve("linked-export.db"), TEST_KEY)) {
+            long evaluationId = evaluation(db, temp, temp);
+            long levelId = db.insert(
+                    "INSERT INTO niveau(evaluation_id,nom,minimum,maximum) VALUES(?,?,?,?)",
+                    evaluationId, "Réussi", 0, 10);
+            long rootId = db.insert(
+                    "INSERT INTO critere(evaluation_id,region,nom,indicateur,ponderation,mode_points) "
+                            + "VALUES(?,?,?,?,?,?)",
+                    evaluationId, "", "Question 1", "Explication", 8, "INDICATEUR");
+            long indicatorId = ((Number) db.query(
+                    "SELECT id FROM indicateur WHERE critere_id=?", rootId).get(0).get("id")).longValue();
+            db.execute("UPDATE indicateur SET ponderation=? WHERE id=?", 8, indicatorId);
+            long seriesId = ((Number) db.query(
+                    "SELECT id FROM serie_bloc WHERE indicateur_id=?", indicatorId).get(0).get("id")).longValue();
+            db.insert("INSERT INTO bloc(critere_id,serie_id,niveau_id,texte) VALUES(?,?,?,?)",
+                    rootId, seriesId, levelId, "Explication complète");
+            db.insert("INSERT INTO commentaire(critere_id,texte,perte) VALUES(?,?,?)",
+                    rootId, "Justifier la réponse", 1);
+            long linkedId = db.insert("INSERT INTO critere(evaluation_id,region,nom,indicateur,ponderation,"
+                            + "mode_points,rubrique_id) SELECT evaluation_id,region,?,?,ponderation,"
+                            + "mode_points,? FROM critere WHERE id=?",
+                    "Question 2", "Explication", rootId, rootId);
+
+            Map<String, Object> evaluation = db.query(
+                    "SELECT * FROM evaluation WHERE id=?", evaluationId).get(0);
+            Path file = new DocxExporter(db).exportEmptyGrid(evaluation, temp.resolve("linked-export.docx"));
+            GridDocxImporter.Grid imported = new GridDocxImporter().read(file);
+            assertEquals(List.of("Question 1", "Question 2"),
+                    imported.criteria().stream().map(GridDocxImporter.Criterion::name).toList());
+            assertEquals(List.of(rootId), db.query(
+                    "SELECT rubrique_id FROM critere WHERE id=?", linkedId).stream()
+                    .map(row -> ((Number) row.get("rubrique_id")).longValue()).toList());
+            for (GridDocxImporter.Criterion criterion : imported.criteria()) {
+                assertEquals(8, criterion.weight());
+                assertEquals("CRITERE", criterion.pointsMode());
+                assertEquals("Explication", criterion.indicators().get(0).text());
+                assertEquals(8, criterion.indicators().get(0).weight());
+                assertEquals("Explication complète",
+                        criterion.indicators().get(0).series().get(0).blocksByLevel().get(0).get(0));
+                assertEquals(List.of(new GridDocxImporter.Comment("Justifier la réponse", 1)),
+                        criterion.comments());
+            }
+            long copyId = db.insert(
+                    "INSERT INTO copie(evaluation_id,dossier,original,nom,prenom) VALUES(?,?,?,?,?)",
+                    evaluationId, "copie", "copie", "Élève", "Test");
+            db.insert("INSERT INTO note(copie_id,cible,points) VALUES(?,?,?)",
+                    copyId, "I:" + rootId + ":" + indicatorId, 3);
+            db.insert("INSERT INTO note(copie_id,cible,points) VALUES(?,?,?)",
+                    copyId, "I:" + linkedId + ":" + indicatorId, 5);
+            Map<String, Object> copy = db.query("SELECT * FROM copie WHERE id=?", copyId).get(0);
+            Path gradedFile = new DocxExporter(db).export(evaluation, copy);
+            try (XWPFDocument document = new XWPFDocument(Files.newInputStream(gradedFile))) {
+                XWPFTable table = document.getTables().get(0);
+                assertEquals(3, table.getRows().size());
+                assertEquals("3 / 8", table.getRow(1).getCell(2).getText());
+                assertEquals("5 / 8", table.getRow(2).getCell(2).getText());
+            }
+        }
     }
 
     /** Remplace le texte d'une cellule de tableau dans les tests DOCX. */

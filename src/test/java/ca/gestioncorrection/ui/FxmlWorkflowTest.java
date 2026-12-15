@@ -74,6 +74,7 @@ class FxmlWorkflowTest {
                         evaluation, "a", "a", "Alpha", "A");
                 long secondCopy = database.insert("INSERT INTO copie(evaluation_id,dossier,original,nom,prenom) VALUES(?,?,?,?,?)",
                         evaluation, "b", "b", "Beta", "B");
+                database.execute("UPDATE copie SET da=? WHERE id=?", "7654321", secondCopy);
                 database.execute("UPDATE copie SET anonyme=1 WHERE id=?", secondCopy);
                 database.insert("INSERT INTO niveau(evaluation_id,nom,minimum,maximum) VALUES(?,?,?,?)",
                         evaluation, "Faible", -10, -1);
@@ -146,10 +147,19 @@ class FxmlWorkflowTest {
                             formInputs(dialog).get(0).setText("Examen modifié"));
                     assertEquals("Examen modifié", database.query(
                             "SELECT nom FROM evaluation WHERE id=?", evaluation).get(0).get("nom"));
+                    assertFalse(copyLabel(copyList, secondCopy).contains("Beta"));
+                    assertFalse(copyLabel(copyList, secondCopy).contains("7654321"));
+                    @SuppressWarnings("unchecked")
+                    ListView<Row> copiesList = (ListView<Row>) copies.lookup("#copies");
+                    copiesList.getSelectionModel().select(copiesList.getItems().stream()
+                            .map(Row.class::cast).filter(row -> row.id() == secondCopy).findFirst().orElseThrow());
+                    assertTrue(menuItem(copies, "editStudentButton").isDisable());
+                    copiesList.getSelectionModel().select(copiesList.getItems().stream()
+                            .map(Row.class::cast).filter(row -> row.id() == firstCopy).findFirst().orElseThrow());
                     database.insert("INSERT INTO choix(copie_id,critere_id,bloc_id) VALUES(?,?,?)",
                             firstCopy, criterion, block);
-                    database.insert("INSERT INTO commentaire_choisi(copie_id,commentaire_id) VALUES(?,?)",
-                            secondCopy, comment);
+                    database.insert("INSERT INTO commentaire_choisi(copie_id,critere_id,commentaire_id) VALUES(?,?,?)",
+                            secondCopy, criterion, comment);
                     interactWithDialog(stage, menuItem(root, "assignedCopiesButton"), dialog -> {
                         ListView<?> itemSelector = (ListView<?>) dialog.lookup("#assignedItemSelector");
                         ListView<?> assignedCopies = (ListView<?>) dialog.lookup("#assignedCopiesList");
@@ -166,7 +176,7 @@ class FxmlWorkflowTest {
                         assertEquals(longCommentText, itemText.getText());
                         assertEquals(1, assignedCopies.getItems().size());
                         assertTrue(assignedCopies.getItems().get(0).toString()
-                                .contains("b — Beta, B — anonyme\nÀ corriger"));
+                                .contains("b — anonyme\nÀ corriger"));
                         searchField.clear();
                         typeFilter.getSelectionModel().select(1);
                         assertEquals(1, itemSelector.getItems().size());
@@ -196,7 +206,7 @@ class FxmlWorkflowTest {
                         itemSelector.getSelectionModel().select(commentIndex);
                         assertEquals(1, assignedCopies.getItems().size());
                         assertTrue(assignedCopies.getItems().get(0).toString()
-                                .contains("b — Beta, B — anonyme\nÀ corriger"));
+                                .contains("b — anonyme\nÀ corriger"));
                     });
                     database.execute("DELETE FROM choix WHERE copie_id=?", firstCopy);
                     database.execute("DELETE FROM commentaire_choisi WHERE copie_id=?", secondCopy);
@@ -222,11 +232,13 @@ class FxmlWorkflowTest {
                     assertTrue(completionWarning.isVisible());
                     assertTrue(completionWarning.getText().contains("2 copies"));
                     assertEquals("Alpha, A", summaryTable.getColumns().get(0).getCellData(0));
-                    assertEquals("8", summaryTable.getColumns().get(2).getCellData(0));
+                    assertEquals("b", summaryTable.getColumns().get(0).getCellData(1));
+                    assertEquals("", summaryTable.getColumns().get(1).getCellData(1));
+                    assertEquals("8 (80 %)", summaryTable.getColumns().get(2).getCellData(0));
                     assertEquals("2", summaryTable.getColumns().get(3).getCellData(0));
                     assertEquals("Retard — 1.5 pt\nMatériel manquant — 0.5 pt",
                             summaryTable.getColumns().get(4).getCellData(0));
-                    assertEquals("6", summaryTable.getColumns().get(5).getCellData(0));
+                    assertEquals("6 (60 %)", summaryTable.getColumns().get(5).getCellData(0));
                     assertEquals("À corriger", summaryTable.getColumns().get(6).getCellData(0));
                     assertEquals("Aucune", summaryTable.getColumns().get(4).getCellData(1));
                     tabs.getSelectionModel().select(3);
@@ -435,6 +447,7 @@ class FxmlWorkflowTest {
                     database.execute("UPDATE critere SET ponderation=100 WHERE id=?", criterion);
                     main.refreshAll();
                     assertEquals("Note totale : 2.9 points", copyTotal.getText());
+                    assertEquals("2.9 (2.9 %)", summaryTable.getColumns().get(5).getCellData(0));
                     assertEquals("100", quickButtons.get(0).getText());
                     database.execute("UPDATE critere SET ponderation=10 WHERE id=?", criterion);
                     main.refreshAll();
@@ -514,10 +527,10 @@ class FxmlWorkflowTest {
                     long deletableComment = ((Number) database.query(
                             "SELECT id FROM commentaire WHERE texte=?", "Commentaire à supprimer").get(0).get("id"))
                             .longValue();
-                    database.insert("INSERT INTO commentaire_choisi(copie_id,commentaire_id) VALUES(?,?)",
-                            firstCopy, deletableComment);
-                    database.insert("INSERT INTO commentaire_choisi(copie_id,commentaire_id) VALUES(?,?)",
-                            secondCopy, deletableComment);
+                    database.insert("INSERT INTO commentaire_choisi(copie_id,critere_id,commentaire_id) VALUES(?,?,?)",
+                            firstCopy, criterion, deletableComment);
+                    database.insert("INSERT INTO commentaire_choisi(copie_id,critere_id,commentaire_id) VALUES(?,?,?)",
+                            secondCopy, criterion, deletableComment);
                     main.refreshGrading();
                     Row deletableRow = comments.getItems().stream().map(Row.class::cast)
                             .filter(row -> row.id() == deletableComment).findFirst().orElseThrow();
@@ -557,7 +570,7 @@ class FxmlWorkflowTest {
                     assertFalse(menuItem(copies, "exportAllButton").isDisable());
                     menuItem(copies, "exportCopyButton").fire();
                     assertTrue(java.nio.file.Files.isRegularFile(temp.resolve("Alpha, A.docx")));
-                    database.execute("UPDATE copie SET nom='',prenom='' WHERE id=?", secondCopy);
+                    database.execute("UPDATE copie SET nom='',prenom='',anonyme=0 WHERE id=?", secondCopy);
                     main.refreshAll();
                     Row unassociatedCopy = copySelector.getItems().stream().map(Row.class::cast)
                             .filter(row -> row.id() == secondCopy).findFirst().orElseThrow();
@@ -697,6 +710,24 @@ class FxmlWorkflowTest {
                             "SELECT mode_points FROM critere WHERE id=?", createdCriterion)
                             .get(0).get("mode_points"));
                     @SuppressWarnings("unchecked")
+                    ListView<Row> gridIndicators = (ListView<Row>) grid.lookup("#indicators");
+                    gridIndicators.getSelectionModel().select(0);
+                    interactWithDialog(stage, (Button) grid.lookup("#modifyIndicatorButton"), dialog -> {
+                        List<TextInputControl> inputs = formInputs(dialog);
+                        assertEquals(2, inputs.size());
+                        inputs.get(1).setText("2");
+                    });
+                    gridIndicators.getSelectionModel().select(1);
+                    interactWithDialog(stage, (Button) grid.lookup("#modifyIndicatorButton"), dialog -> {
+                        List<TextInputControl> inputs = formInputs(dialog);
+                        assertEquals(2, inputs.size());
+                        inputs.get(1).setText("0.5");
+                    });
+                    assertEquals(List.of(2.0, 0.5), database.query(
+                            "SELECT ponderation FROM indicateur WHERE critere_id=? ORDER BY ordre,id",
+                            createdCriterion).stream()
+                            .map(row -> ((Number) row.get("ponderation")).doubleValue()).toList());
+                    @SuppressWarnings("unchecked")
                     ListView<Row> gradingCriteria = (ListView<Row>) grading.lookup("#gradingCriteria");
                     @SuppressWarnings("unchecked")
                     ComboBox<Row> gradingCopy = (ComboBox<Row>) grading.lookup("#gradingCopy");
@@ -712,27 +743,37 @@ class FxmlWorkflowTest {
                             .getChildren().get(0)).getChildren().get(1);
                     TextField secondaryIndicatorPoints = (TextField) ((HBox) indicatorPointsContainer
                             .getChildren().get(1)).getChildren().get(1);
+                    assertTrue(((javafx.scene.control.Label) ((HBox) indicatorPointsContainer
+                            .getChildren().get(0)).getChildren().get(0)).getText().contains("2"));
                     indicatorPoints.setText("2.6");
                     assertTrue(((javafx.scene.control.Label) grading.lookup("#indicatorPointsHint")).isVisible());
                     long createdIndicator = ((Number) database.query(
                             "SELECT id FROM indicateur WHERE critere_id=? ORDER BY ordre,id LIMIT 1",
                             createdCriterion).get(0).get("id")).longValue();
                     assertTrue(database.query("SELECT * FROM note WHERE copie_id=? AND cible=?",
-                            firstCopy, "I:" + createdIndicator).isEmpty());
+                            firstCopy, "I:" + createdCriterion + ":" + createdIndicator).isEmpty());
                     indicatorPoints.setText("2");
                     assertEquals(2, ((Number) database.query(
                             "SELECT points FROM note WHERE copie_id=? AND cible=?",
-                            firstCopy, "I:" + createdIndicator).get(0).get("points")).doubleValue());
+                            firstCopy, "I:" + createdCriterion + ":" + createdIndicator)
+                            .get(0).get("points")).doubleValue());
                     secondaryIndicatorPoints.setText("0.6");
                     assertTrue(database.query("SELECT * FROM note WHERE copie_id=? AND cible=?",
-                            firstCopy, "I:" + secondaryIndicator).isEmpty());
+                            firstCopy, "I:" + createdCriterion + ":" + secondaryIndicator).isEmpty());
+                    secondaryIndicatorPoints.setText("");
+                    indicatorPoints.setText("1.8");
+                    secondaryIndicatorPoints.setText("0.6");
+                    assertTrue(database.query("SELECT * FROM note WHERE copie_id=? AND cible=?",
+                            firstCopy, "I:" + createdCriterion + ":" + secondaryIndicator).isEmpty());
                     secondaryIndicatorPoints.setText("0.5");
+                    indicatorPoints.setText("2");
                     assertEquals(0.5, ((Number) database.query(
                             "SELECT points FROM note WHERE copie_id=? AND cible=?",
-                            firstCopy, "I:" + secondaryIndicator).get(0).get("points")).doubleValue());
+                            firstCopy, "I:" + createdCriterion + ":" + secondaryIndicator)
+                            .get(0).get("points")).doubleValue());
                     main.refreshSummary();
-                    assertEquals("8.5", summaryTable.getColumns().get(2).getCellData(0));
-                    assertEquals("5.5", summaryTable.getColumns().get(5).getCellData(0));
+                    assertEquals("8.5 (68 %)", summaryTable.getColumns().get(2).getCellData(0));
+                    assertEquals("5.5 (44 %)", summaryTable.getColumns().get(5).getCellData(0));
                     pointsMode.setValue("Par critère");
                     assertEquals("INDICATEUR", database.query(
                             "SELECT mode_points FROM critere WHERE id=?", createdCriterion)
@@ -750,13 +791,31 @@ class FxmlWorkflowTest {
                             createdCriterion, "Commentaire du critère supprimé", 1);
                     database.execute("INSERT INTO choix(copie_id,critere_id,bloc_id) VALUES(?,?,?)",
                             firstCopy, createdCriterion, criterionBlock);
-                    database.execute("INSERT INTO commentaire_choisi(copie_id,commentaire_id) VALUES(?,?)",
-                            firstCopy, criterionComment);
+                    database.execute("INSERT INTO commentaire_choisi(copie_id,critere_id,commentaire_id) VALUES(?,?,?)",
+                            firstCopy, createdCriterion, criterionComment);
                     database.execute("INSERT INTO note(copie_id,cible,points) VALUES(?,?,?)",
                             firstCopy, "C:" + createdCriterion, 2);
                     database.execute("INSERT INTO note(copie_id,cible,points) VALUES(?,?,?)",
                             firstCopy, "R:ZZZ", 2);
                     main.refreshAll();
+                    copySelector.getSelectionModel().select(0);
+                    @SuppressWarnings("unchecked")
+                    ListView<Row> gradingCriteriaAfterCopyChange =
+                            (ListView<Row>) grading.lookup("#gradingCriteria");
+                    gradingCriteriaAfterCopyChange.getSelectionModel().select(
+                            gradingCriteriaAfterCopyChange.getItems().stream()
+                                    .filter(row -> row.id() == createdCriterion).findFirst().orElseThrow());
+                    nextCopy.fire();
+                    assertEquals(secondCopy, main.selectedCopy().id());
+                    assertEquals(criterion, ((Row) gradingCriteriaAfterCopyChange.getSelectionModel()
+                            .getSelectedItem()).id());
+                    gradingCriteriaAfterCopyChange.getSelectionModel().select(
+                            gradingCriteriaAfterCopyChange.getItems().stream()
+                                    .filter(row -> row.id() == createdCriterion).findFirst().orElseThrow());
+                    previousCopy.fire();
+                    assertEquals(firstCopy, main.selectedCopy().id());
+                    assertEquals(criterion, ((Row) gradingCriteriaAfterCopyChange.getSelectionModel()
+                            .getSelectedItem()).id());
                     assertTrue(copyLabel(copyList, firstCopy).contains("À corriger"));
                     interactWithDialog(stage, (Button) grid.lookup("#deleteCriterionButton"), dialog ->
                             assertTrue(dialog.getContentText().contains("notes")));
@@ -780,8 +839,8 @@ class FxmlWorkflowTest {
                             criterion, "Commentaire du niveau supprimé", 1);
                     database.execute("INSERT INTO choix(copie_id,critere_id,bloc_id) VALUES(?,?,?)",
                             firstCopy, criterion, levelBlock);
-                    database.execute("INSERT INTO commentaire_choisi(copie_id,commentaire_id) VALUES(?,?)",
-                            firstCopy, levelComment);
+                    database.execute("INSERT INTO commentaire_choisi(copie_id,critere_id,commentaire_id) VALUES(?,?,?)",
+                            firstCopy, criterion, levelComment);
                     main.refreshAll();
                     ListView<?> gridLevels = (ListView<?>) grid.lookup("#levels");
                     int levelIndex = gridLevels.getItems().indexOf(gridLevels.getItems().stream()
@@ -795,6 +854,270 @@ class FxmlWorkflowTest {
                     assertEquals(1, database.query("SELECT * FROM commentaire_choisi WHERE commentaire_id=?",
                             levelComment).size());
                     assertEquals(0, database.query("SELECT * FROM choix WHERE bloc_id=?", levelBlock).size());
+
+                    @SuppressWarnings("unchecked")
+                    ListView<Row> criteriaForLink = (ListView<Row>) grid.lookup("#criteria");
+                    Row sourceCriterion = criteriaForLink.getItems().stream()
+                            .filter(row -> row.id() == criterion).findFirst().orElseThrow();
+                    criteriaForLink.getSelectionModel().select(sourceCriterion);
+                    interactWithDialog(stage, (Button) grid.lookup("#addLinkedCriterionButton"), dialog -> {
+                        List<TextInputControl> inputs = formInputs(dialog);
+                        inputs.get(0).setText("Région liée");
+                        inputs.get(1).setText("Critère lié");
+                    });
+                    long linkedCriterion = ((Number) database.query(
+                            "SELECT id FROM critere WHERE nom=?", "Critère lié").get(0).get("id")).longValue();
+                    database.execute("INSERT INTO note(copie_id,cible,points) VALUES(?,?,?) "
+                                    + "ON CONFLICT(copie_id,cible) DO UPDATE SET points=excluded.points",
+                            firstCopy, "C:" + criterion, 4);
+                    database.execute("INSERT INTO note(copie_id,cible,points) VALUES(?,?,?)",
+                            firstCopy, "C:" + linkedCriterion, 4);
+                    assertEquals(criterion, ((Number) database.query(
+                            "SELECT rubrique_id FROM critere WHERE id=?", linkedCriterion)
+                            .get(0).get("rubrique_id")).longValue());
+                    criteriaForLink.getSelectionModel().select(criteriaForLink.getItems().stream()
+                            .filter(row -> row.id() == linkedCriterion).findFirst().orElseThrow());
+                    interactWithDialog(stage, (Button) grid.lookup("#modifyCriterionButton"), dialog -> {
+                        List<TextInputControl> inputs = formInputs(dialog);
+                        inputs.get(1).setText("Critère lié modifié");
+                        inputs.get(2).setText("Indicateur partagé");
+                        inputs.get(3).setText("11");
+                    });
+                    long sharedIndicator = ((Number) database.query(
+                            "SELECT id FROM indicateur WHERE critere_id=?", criterion)
+                            .get(0).get("id")).longValue();
+                    assertEquals("Indicateur partagé", database.query(
+                            "SELECT texte FROM indicateur WHERE id=?", sharedIndicator).get(0).get("texte"));
+                    assertEquals(11.0, ((Number) database.query(
+                            "SELECT ponderation FROM critere WHERE id=?", criterion)
+                            .get(0).get("ponderation")).doubleValue());
+                    assertEquals(11.0, ((Number) database.query(
+                            "SELECT ponderation FROM critere WHERE id=?", linkedCriterion)
+                            .get(0).get("ponderation")).doubleValue());
+                    assertEquals(4.4, ((Number) database.query(
+                            "SELECT points FROM note WHERE copie_id=? AND cible=?",
+                            firstCopy, "C:" + criterion).get(0).get("points")).doubleValue());
+                    assertEquals(4.4, ((Number) database.query(
+                            "SELECT points FROM note WHERE copie_id=? AND cible=?",
+                            firstCopy, "C:" + linkedCriterion).get(0).get("points")).doubleValue());
+                    database.execute("DELETE FROM note WHERE cible IN (?,?)",
+                            "C:" + criterion, "C:" + linkedCriterion);
+                    pointsMode.setValue("Par indicateur");
+                    assertEquals("INDICATEUR", database.query(
+                            "SELECT mode_points FROM critere WHERE id=?", criterion).get(0).get("mode_points"));
+                    assertEquals("INDICATEUR", database.query(
+                            "SELECT mode_points FROM critere WHERE id=?", linkedCriterion).get(0).get("mode_points"));
+                    interactWithDialog(stage, (Button) grid.lookup("#modifyIndicatorButton"), dialog -> {
+                        List<TextInputControl> inputs = formInputs(dialog);
+                        assertEquals(2, inputs.size());
+                        inputs.get(1).setText("6");
+                    });
+                    assertEquals(6.0, ((Number) database.query(
+                            "SELECT ponderation FROM indicateur WHERE id=?", sharedIndicator)
+                            .get(0).get("ponderation")).doubleValue());
+                    database.insert("INSERT INTO commentaire_choisi(copie_id,critere_id,commentaire_id,perte_override) "
+                                    + "VALUES(?,?,?,?)",
+                            firstCopy, linkedCriterion, comment, 1.5);
+                    long sharedSeries = ((Number) database.query(
+                            "SELECT id FROM serie_bloc WHERE indicateur_id=?", sharedIndicator)
+                            .get(0).get("id")).longValue();
+                    long sharedBlock = database.insert(
+                            "INSERT INTO bloc(critere_id,serie_id,niveau_id,texte) VALUES(?,?,?,?)",
+                            criterion, sharedSeries, level, "Bloc partagé");
+                    database.insert("INSERT INTO choix(copie_id,critere_id,bloc_id) VALUES(?,?,?)",
+                            firstCopy, criterion, sharedBlock);
+                    main.refreshAll();
+                    @SuppressWarnings("unchecked")
+                    ListView<Row> gradingCriteriaForLink = (ListView<Row>) grading.lookup("#gradingCriteria");
+                    gradingCriteriaForLink.getSelectionModel().select(gradingCriteriaForLink.getItems().stream()
+                            .filter(row -> row.id() == linkedCriterion).findFirst().orElseThrow());
+                    VBox linkedPointsContainer = (VBox) grading.lookup("#indicatorPointsContainer");
+                    TextField linkedPoints = (TextField) ((HBox) linkedPointsContainer.getChildren().get(0))
+                            .getChildren().get(1);
+                    linkedPoints.setText("4");
+                    assertEquals(4.0, ((Number) database.query(
+                            "SELECT points FROM note WHERE copie_id=? AND cible=?",
+                            firstCopy, "I:" + linkedCriterion + ":" + sharedIndicator)
+                            .get(0).get("points")).doubleValue());
+                    assertTrue(database.query("SELECT * FROM note WHERE copie_id=? AND cible=?",
+                            firstCopy, "I:" + criterion + ":" + sharedIndicator).isEmpty());
+                    ListView<?> linkedBlocks = (ListView<?>) grading.lookup("#gradingBlocks");
+                    Row linkedBlock = linkedBlocks.getItems().stream().map(Row.class::cast)
+                            .filter(row -> row.id() == sharedBlock).findFirst().orElseThrow();
+                    assertEquals(0, ((Number) linkedBlock.data().get("selected")).intValue());
+                    ListView<?> linkedComments = (ListView<?>) grading.lookup("#comments");
+                    Row linkedComment = linkedComments.getItems().stream().map(Row.class::cast)
+                            .filter(row -> row.id() == comment).findFirst().orElseThrow();
+                    assertEquals(1.5, ((Number) linkedComment.data().get("perte_override")).doubleValue());
+                    gradingCriteriaForLink.getSelectionModel().select(gradingCriteriaForLink.getItems().stream()
+                            .filter(row -> row.id() == criterion).findFirst().orElseThrow());
+                    ListView<?> rootBlocks = (ListView<?>) grading.lookup("#gradingBlocks");
+                    Row rootBlock = rootBlocks.getItems().stream().map(Row.class::cast)
+                            .filter(row -> row.id() == sharedBlock).findFirst().orElseThrow();
+                    assertEquals(1, ((Number) rootBlock.data().get("selected")).intValue());
+
+                    database.execute("INSERT INTO note(copie_id,cible,points) VALUES(?,?,?)",
+                            firstCopy, "I:" + criterion + ":" + sharedIndicator, 3);
+                    Row linkedCriterionRow = criteriaForLink.getItems().stream()
+                            .filter(row -> row.id() == linkedCriterion).findFirst().orElseThrow();
+                    criteriaForLink.getSelectionModel().select(linkedCriterionRow);
+                    interactWithDialog(stage, (Button) grid.lookup("#modifyCriterionButton"), dialog -> {
+                        List<TextInputControl> inputs = formInputs(dialog);
+                        inputs.get(3).setText("22");
+                    });
+                    assertEquals(12.0, ((Number) database.query(
+                            "SELECT ponderation FROM indicateur WHERE id=?", sharedIndicator)
+                            .get(0).get("ponderation")).doubleValue());
+                    assertEquals(6.0, ((Number) database.query(
+                            "SELECT points FROM note WHERE copie_id=? AND cible=?",
+                            firstCopy, "I:" + criterion + ":" + sharedIndicator)
+                            .get(0).get("points")).doubleValue());
+                    assertEquals(8.0, ((Number) database.query(
+                            "SELECT points FROM note WHERE copie_id=? AND cible=?",
+                            firstCopy, "I:" + linkedCriterion + ":" + sharedIndicator)
+                            .get(0).get("points")).doubleValue());
+                    interactWithDialog(stage, (Button) grid.lookup("#modifyCriterionButton"), dialog -> {
+                        List<TextInputControl> inputs = formInputs(dialog);
+                        inputs.get(3).setText("11");
+                    });
+                    assertEquals(6.0, ((Number) database.query(
+                            "SELECT ponderation FROM indicateur WHERE id=?", sharedIndicator)
+                            .get(0).get("ponderation")).doubleValue());
+                    assertEquals(3.0, ((Number) database.query(
+                            "SELECT points FROM note WHERE copie_id=? AND cible=?",
+                            firstCopy, "I:" + criterion + ":" + sharedIndicator)
+                            .get(0).get("points")).doubleValue());
+                    assertEquals(4.0, ((Number) database.query(
+                            "SELECT points FROM note WHERE copie_id=? AND cible=?",
+                            firstCopy, "I:" + linkedCriterion + ":" + sharedIndicator)
+                            .get(0).get("points")).doubleValue());
+
+                    criteriaForLink.getSelectionModel().select(criteriaForLink.getItems().stream()
+                            .filter(row -> row.id() == criterion).findFirst().orElseThrow());
+                    @SuppressWarnings("unchecked")
+                    ListView<Row> gridIndicatorsForRescaling = (ListView<Row>) grid.lookup("#indicators");
+                    gridIndicatorsForRescaling.getSelectionModel().select(
+                            gridIndicatorsForRescaling.getItems().stream()
+                                    .filter(row -> row.id() == sharedIndicator).findFirst().orElseThrow());
+                    interactWithDialog(stage, (Button) grid.lookup("#modifyIndicatorButton"), dialog -> {
+                        List<TextInputControl> inputs = formInputs(dialog);
+                        inputs.get(1).setText("3");
+                    });
+                    assertEquals(1.5, ((Number) database.query(
+                            "SELECT points FROM note WHERE copie_id=? AND cible=?",
+                            firstCopy, "I:" + criterion + ":" + sharedIndicator)
+                            .get(0).get("points")).doubleValue());
+                    assertEquals(2.0, ((Number) database.query(
+                            "SELECT points FROM note WHERE copie_id=? AND cible=?",
+                            firstCopy, "I:" + linkedCriterion + ":" + sharedIndicator)
+                            .get(0).get("points")).doubleValue());
+                    interactWithDialog(stage, (Button) grid.lookup("#modifyIndicatorButton"), dialog -> {
+                        List<TextInputControl> inputs = formInputs(dialog);
+                        inputs.get(1).setText("6");
+                    });
+
+                    criteriaForLink.getSelectionModel().select(criteriaForLink.getItems().stream()
+                            .filter(row -> row.id() == criterion).findFirst().orElseThrow());
+                    interactWithDialog(stage, (Button) grid.lookup("#addLinkedCriterionButton"), dialog -> {
+                        List<TextInputControl> inputs = formInputs(dialog);
+                        inputs.get(0).setText("Autre région liée");
+                        inputs.get(1).setText("Critère lié à supprimer");
+                    });
+                    long removableLinkedCriterion = ((Number) database.query(
+                            "SELECT id FROM critere WHERE nom=?", "Critère lié à supprimer")
+                            .get(0).get("id")).longValue();
+                    database.insert("INSERT INTO note(copie_id,cible,points) VALUES(?,?,?)",
+                            firstCopy, "C:" + removableLinkedCriterion, 2);
+                    criteriaForLink.getSelectionModel().select(criteriaForLink.getItems().stream()
+                            .filter(row -> row.id() == removableLinkedCriterion).findFirst().orElseThrow());
+                    interactWithDialog(stage, (Button) grid.lookup("#deleteCriterionButton"), dialog -> {});
+                    assertTrue(database.query("SELECT id FROM critere WHERE id=?", removableLinkedCriterion).isEmpty());
+                    assertEquals(1, database.query("SELECT id FROM critere WHERE id=?", criterion).size());
+                    assertEquals(1, database.query("SELECT id FROM critere WHERE id=?", linkedCriterion).size());
+                    assertTrue(database.query("SELECT * FROM note WHERE copie_id=? AND cible=?",
+                            firstCopy, "C:" + removableLinkedCriterion).isEmpty());
+                    assertEquals(1, database.query("SELECT id FROM indicateur WHERE id=?", sharedIndicator).size());
+
+                    criteriaForLink.getSelectionModel().select(criteriaForLink.getItems().stream()
+                            .filter(row -> row.id() == criterion).findFirst().orElseThrow());
+                    interactWithDialog(stage, (Button) grid.lookup("#deleteCriterionButton"), dialog ->
+                            assertTrue(dialog.getContentText().contains("grille partagée")));
+                    assertTrue(database.query("SELECT id FROM critere WHERE id=?", criterion).isEmpty());
+                    assertTrue(database.query("SELECT id FROM critere WHERE id=?", linkedCriterion).size() == 1);
+                    assertTrue(database.query("SELECT id FROM critere WHERE id=? AND rubrique_id IS NULL",
+                            linkedCriterion).size() == 1);
+                    assertEquals(linkedCriterion, ((Number) database.query(
+                            "SELECT critere_id FROM indicateur WHERE id=?", sharedIndicator)
+                            .get(0).get("critere_id")).longValue());
+                    assertEquals(4, ((Number) database.query(
+                            "SELECT points FROM note WHERE copie_id=? AND cible=?",
+                            firstCopy, "I:" + linkedCriterion + ":" + sharedIndicator)
+                            .get(0).get("points")).intValue());
+                    assertEquals(1, database.query(
+                            "SELECT * FROM commentaire_choisi WHERE copie_id=? AND critere_id=? AND commentaire_id=?",
+                            firstCopy, linkedCriterion, comment).size());
+                    assertTrue(database.query(
+                            "SELECT * FROM choix WHERE copie_id=? AND critere_id=? AND bloc_id=?",
+                            firstCopy, criterion, sharedBlock).isEmpty());
+
+                    long lowerLevel = ((Number) database.query(
+                            "SELECT id FROM niveau WHERE evaluation_id=? AND nom=?",
+                            evaluation, "Faible").get(0).get("id")).longValue();
+                    long secondSeries = database.insert(
+                            "INSERT INTO serie_bloc(indicateur_id,nom,ordre) VALUES(?,?,?)",
+                            sharedIndicator, "Deuxième série", 2);
+                    long extraSeriesMaximum = database.insert(
+                            "INSERT INTO bloc(critere_id,serie_id,niveau_id,texte) VALUES(?,?,?,?)",
+                            linkedCriterion, secondSeries, level, "Bloc maximal — deuxième série");
+                    database.insert("INSERT INTO bloc(critere_id,serie_id,niveau_id,texte) VALUES(?,?,?,?)",
+                            linkedCriterion, secondSeries, lowerLevel, "Bloc inférieur — deuxième série");
+                    database.insert("INSERT INTO bloc(critere_id,serie_id,niveau_id,texte) VALUES(?,?,?,?)",
+                            linkedCriterion, sharedSeries, lowerLevel, "Bloc inférieur — première série");
+                    long secondIndicator = database.insert(
+                            "INSERT INTO indicateur(critere_id,texte,ordre,ponderation) VALUES(?,?,?,?)",
+                            linkedCriterion, "Indicateur partagé 2", 2, 5);
+                    long secondIndicatorSeries = ((Number) database.query(
+                            "SELECT id FROM serie_bloc WHERE indicateur_id=?", secondIndicator)
+                            .get(0).get("id")).longValue();
+                    long secondIndicatorMaximum = database.insert(
+                            "INSERT INTO bloc(critere_id,serie_id,niveau_id,texte) VALUES(?,?,?,?)",
+                            linkedCriterion, secondIndicatorSeries, level, "Bloc maximal — indicateur 2");
+                    database.insert("INSERT INTO bloc(critere_id,serie_id,niveau_id,texte) VALUES(?,?,?,?)",
+                            linkedCriterion, secondIndicatorSeries, lowerLevel, "Bloc inférieur — indicateur 2");
+                    database.insert("INSERT INTO serie_bloc(indicateur_id,nom,ordre) VALUES(?,?,?)",
+                            secondIndicator, "Série sans bloc", 3);
+                    @SuppressWarnings("unchecked")
+                    ListView<Row> gradingCriteriaForQuickCorrection =
+                            (ListView<Row>) grading.lookup("#gradingCriteria");
+                    gradingCriteriaForQuickCorrection.getSelectionModel().select(
+                            gradingCriteriaForQuickCorrection.getItems().stream()
+                                    .filter(row -> row.id() == linkedCriterion).findFirst().orElseThrow());
+                    Button quickCorrection = (Button) grading.lookup("#quickCorrectionButton");
+                    assertFalse(quickCorrection.isDisabled());
+                    quickCorrection.fire();
+                    assertEquals(6.0, ((Number) database.query(
+                            "SELECT points FROM note WHERE copie_id=? AND cible=?",
+                            firstCopy, "I:" + linkedCriterion + ":" + sharedIndicator)
+                            .get(0).get("points")).doubleValue());
+                    assertEquals(5.0, ((Number) database.query(
+                            "SELECT points FROM note WHERE copie_id=? AND cible=?",
+                            firstCopy, "I:" + linkedCriterion + ":" + secondIndicator)
+                            .get(0).get("points")).doubleValue());
+                    assertEquals(List.of(sharedBlock, extraSeriesMaximum, secondIndicatorMaximum),
+                            database.query("SELECT bloc_id FROM choix WHERE copie_id=? AND critere_id=? "
+                                            + "ORDER BY serie_id",
+                                    firstCopy, linkedCriterion).stream()
+                                    .map(row -> ((Number) row.get("bloc_id")).longValue()).toList());
+
+                    database.execute("UPDATE critere SET mode_points='CRITERE' WHERE id=?", linkedCriterion);
+                    main.refreshAll();
+                    gradingCriteriaForQuickCorrection.getSelectionModel().select(
+                            gradingCriteriaForQuickCorrection.getItems().stream()
+                                    .filter(row -> row.id() == linkedCriterion).findFirst().orElseThrow());
+                    quickCorrection.fire();
+                    assertEquals(11.0, ((Number) database.query(
+                            "SELECT points FROM note WHERE copie_id=? AND cible=?",
+                            firstCopy, "C:" + linkedCriterion).get(0).get("points")).doubleValue());
 
                     MenuItem addCopyButton = menuItem(copies, "addCopyButton");
                     assertFalse(addCopyButton.isDisable());

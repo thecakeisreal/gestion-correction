@@ -53,6 +53,7 @@ public class GradingController extends ViewSupport {
     @FXML private VBox criterionPointsPane;
     @FXML private VBox indicatorPointsContainer;
     @FXML private TextField criterionPoints;
+    @FXML private Button quickCorrectionButton;
     @FXML private FlowPane quickPoints;
     @FXML private Label criterionPointsHint;
     @FXML private Label indicatorPointsHint;
@@ -139,6 +140,7 @@ public class GradingController extends ViewSupport {
         criterionPoints.disableProperty().bind(noEvaluation.or(noCopy).or(noCriterion));
         quickPoints.disableProperty().bind(noEvaluation.or(noCopy).or(noCriterion));
         indicatorPointsContainer.disableProperty().bind(noEvaluation.or(noCopy).or(noCriterion));
+        quickCorrectionButton.disableProperty().bind(noEvaluation.or(noCopy).or(noCriterion));
         criterionPointsPane.visibleProperty().bind(indicatorMode.not());
         criterionPointsPane.managedProperty().bind(criterionPointsPane.visibleProperty());
         indicatorPointsContainer.visibleProperty().bind(indicatorMode);
@@ -288,6 +290,16 @@ public class GradingController extends ViewSupport {
 
     /** Recharge les critères et les notes de la copie sans calculer de points. */
     void refresh() throws Exception {
+        refresh(false);
+    }
+
+    /** Recharge la copie sélectionnée et sélectionne son premier critère. */
+    void refreshAfterCopyChange() throws Exception {
+        refresh(true);
+    }
+
+    /** Recharge la correction et peut réinitialiser le critère sélectionné. */
+    private void refresh(boolean selectFirstCriterion) throws Exception {
         refreshing = true;
         try {
             Row copy = main.selectedCopy();
@@ -306,6 +318,9 @@ public class GradingController extends ViewSupport {
             plagiarismCheckBox.setSelected(number(copy.data(), "plagiat") != 0);
             long evaluation = main.evaluationId();
             loadCriteria(copy, evaluation);
+            if (selectFirstCriterion && !gradingCriteria.getItems().isEmpty()) {
+                gradingCriteria.getSelectionModel().selectFirst();
+            }
             loadDeductions(copy, evaluation);
             loadCopyTotal(copy, evaluation);
         } finally {
@@ -318,14 +333,16 @@ public class GradingController extends ViewSupport {
     private void loadCriteria(Row copy, long evaluation) throws Exception {
         setRows(gradingCriteria, rows(
                 "SELECT c.*, CASE WHEN NOT EXISTS (SELECT 1 FROM indicateur i "
-                        + "JOIN serie_bloc sb ON sb.indicateur_id=i.id WHERE i.critere_id=c.id "
+                        + "JOIN serie_bloc sb ON sb.indicateur_id=i.id "
+                        + "WHERE i.critere_id=COALESCE(c.rubrique_id,c.id) "
                         + "AND NOT EXISTS (SELECT 1 FROM choix ch WHERE ch.copie_id=? "
-                        + "AND ch.serie_id=sb.id)) THEN 1 ELSE 0 END selected, "
+                        + "AND ch.critere_id=c.id AND ch.serie_id=sb.id)) THEN 1 ELSE 0 END selected, "
                         + "CASE WHEN (c.mode_points='CRITERE' AND EXISTS (SELECT 1 FROM note n "
                         + "WHERE n.copie_id=? AND n.cible='C:'||c.id)) OR "
                         + "(c.mode_points='INDICATEUR' AND NOT EXISTS (SELECT 1 FROM indicateur i "
-                        + "WHERE i.critere_id=c.id AND NOT EXISTS (SELECT 1 FROM note n "
-                        + "WHERE n.copie_id=? AND n.cible='I:'||i.id))) THEN 1 ELSE 0 END points_entered "
+                        + "WHERE i.critere_id=COALESCE(c.rubrique_id,c.id) AND NOT EXISTS (SELECT 1 FROM note n "
+                        + "WHERE n.copie_id=? AND n.cible='I:'||c.id||':'||i.id))) "
+                        + "THEN 1 ELSE 0 END points_entered "
                         + "FROM critere c WHERE c.evaluation_id=? ORDER BY c.region,c.id",
                 row -> (number(row, "selected") == 0 ? "○ " : "✓ ")
                         + (text(row, "region").isBlank() ? "" : text(row, "region") + " — ")
@@ -358,7 +375,7 @@ public class GradingController extends ViewSupport {
             Row previousIndicator = gradingIndicators.getSelectionModel().getSelectedItem();
             setRows(gradingIndicators, rows(
                     "SELECT * FROM indicateur WHERE critere_id=? ORDER BY ordre,id",
-                    row -> text(row, "texte"), criterion.id()));
+                    row -> text(row, "texte"), rubricId(criterion)));
             if (gradingIndicators.getSelectionModel().getSelectedItem() == null
                     && !gradingIndicators.getItems().isEmpty()) {
                 gradingIndicators.getSelectionModel().select(0);
@@ -372,6 +389,17 @@ public class GradingController extends ViewSupport {
             refreshing = false;
         }
         loadSeries();
+    }
+
+    /** Retourne le critère propriétaire des indicateurs, séries et commentaires partagés. */
+    private static long rubricId(Row criterion) {
+        Object linkedId = criterion.data().get("rubrique_id");
+        return linkedId instanceof Number number ? number.longValue() : criterion.id();
+    }
+
+    /** Construit la clé d'une note d'indicateur propre à une occurrence de critère. */
+    private static String indicatorNoteTarget(long criterionId, long indicatorId) {
+        return "I:" + criterionId + ":" + indicatorId;
     }
 
     /** Recharge les séries de l'indicateur sélectionné et sélectionne la première si nécessaire. */
@@ -425,7 +453,8 @@ public class GradingController extends ViewSupport {
         List<Row> blocks = series == null ? List.of() : rows(
                 "SELECT b.*,n.nom niveau,n.minimum,n.maximum,"
                         + "CASE WHEN EXISTS (SELECT 1 FROM choix ch "
-                        + "WHERE ch.bloc_id=b.id AND ch.copie_id=?) THEN 1 ELSE 0 END selected "
+                        + "WHERE ch.bloc_id=b.id AND ch.copie_id=? AND ch.critere_id=?) "
+                        + "THEN 1 ELSE 0 END selected "
                         + "FROM bloc b JOIN niveau n ON n.id=b.niveau_id "
                         + "WHERE b.critere_id=? AND b.serie_id=? ORDER BY n.minimum,b.id",
                 row -> {
@@ -438,7 +467,7 @@ public class GradingController extends ViewSupport {
                                     + formatPoints(((Number) minimum).doubleValue() * weight / 100)
                                     + " – " + formatPoints(((Number) maximum).doubleValue() * weight / 100);
                     return text(row, "niveau") + points + " : " + text(row, "texte");
-                }, copy.id(), criterion.id(), series.id());
+                }, copy.id(), criterion.id(), rubricId(criterion), series.id());
         refreshing = true;
         try {
             List<Map<String, Object>> score = db.query("SELECT points FROM note WHERE copie_id=? AND cible=?",
@@ -462,12 +491,15 @@ public class GradingController extends ViewSupport {
             return;
         }
         setRows(comments, rows(
-                "SELECT c.*,cc.copie_id selected,cc.perte_override FROM commentaire c LEFT JOIN commentaire_choisi cc ON cc.commentaire_id=c.id AND cc.copie_id=? WHERE c.critere_id=? ORDER BY c.id",
+                "SELECT c.*,cc.copie_id selected,cc.perte_override FROM commentaire c "
+                        + "LEFT JOIN commentaire_choisi cc ON cc.commentaire_id=c.id "
+                        + "AND cc.copie_id=? AND cc.critere_id=? "
+                        + "WHERE c.critere_id=? ORDER BY c.id",
                 row -> (row.get("selected") == null ? "○ " : "✓ ")
                         + formatLoss(row.get("perte_override") == null
                                 ? row.get("perte") : row.get("perte_override"))
                         + " " + text(row, "texte"),
-                copy.id(), criterion.id()));
+                copy.id(), criterion.id(), rubricId(criterion)));
     }
 
     /** Affiche une saisie distincte pour chaque indicateur lorsque ce mode est actif. */
@@ -480,13 +512,18 @@ public class GradingController extends ViewSupport {
 
         List<Map<String, Object>> indicators = db.query(
                 "SELECT i.*,n.points FROM indicateur i LEFT JOIN note n ON n.copie_id=? "
-                        + "AND n.cible='I:'||i.id WHERE i.critere_id=? ORDER BY i.ordre,i.id",
-                copy.id(), criterion.id());
+                        + "AND n.cible='I:'||?||':'||i.id WHERE i.critere_id=? ORDER BY i.ordre,i.id",
+                copy.id(), criterion.id(), rubricId(criterion));
         refreshing = true;
         try {
             for (Map<String, Object> indicator : indicators) {
                 long indicatorId = number(indicator, "id");
-                Label label = new Label(text(indicator, "texte"));
+                Object indicatorWeight = indicator.get("ponderation");
+                String labelText = text(indicator, "texte");
+                if (indicatorWeight != null) {
+                    labelText += " — maximum : " + formatNumber(indicatorWeight) + " points";
+                }
+                Label label = new Label(labelText);
                 label.setWrapText(true);
                 TextField points = new TextField(indicator.get("points") == null ? ""
                         : formatPoints(((Number) indicator.get("points")).doubleValue()));
@@ -531,15 +568,26 @@ public class GradingController extends ViewSupport {
                     + formatNumber(weight) + " points.");
             return;
         }
+        List<Map<String, Object>> indicatorRows = db.query(
+                "SELECT ponderation FROM indicateur WHERE id=? AND critere_id=?",
+                indicatorId, rubricId(criterion));
+        if (indicatorRows.isEmpty()) throw new IllegalArgumentException("L'indicateur sélectionné est introuvable.");
+        Object indicatorWeight = indicatorRows.get(0).get("ponderation");
+        if (indicatorWeight != null && !value.isBlank()
+                && BigDecimal.valueOf(decimal(value, true)).compareTo(new BigDecimal(indicatorWeight.toString())) > 0) {
+            showIndicatorPointsHint("Les points de cet indicateur ne peuvent pas dépasser "
+                    + formatNumber(indicatorWeight) + " points.");
+            return;
+        }
         indicatorPointsHint.setVisible(false);
         indicatorPointsHint.setManaged(false);
         if (value.isBlank()) {
             db.execute("DELETE FROM note WHERE copie_id=? AND cible=?",
-                    copy.id(), "I:" + indicatorId);
+                    copy.id(), indicatorNoteTarget(criterion.id(), indicatorId));
         } else {
             db.execute("INSERT INTO note(copie_id,cible,points) VALUES(?,?,?) "
                             + "ON CONFLICT(copie_id,cible) DO UPDATE SET points=excluded.points",
-                    copy.id(), "I:" + indicatorId, decimal(value, true));
+                    copy.id(), indicatorNoteTarget(criterion.id(), indicatorId), decimal(value, true));
         }
         refreshing = true;
         try {
@@ -585,7 +633,8 @@ public class GradingController extends ViewSupport {
         BigDecimal score = new BigDecimal(db.query(
                 "SELECT COALESCE(SUM(CASE WHEN c.mode_points='INDICATEUR' THEN "
                         + "COALESCE((SELECT SUM(n.points) FROM note n JOIN indicateur i "
-                        + "ON n.cible='I:'||i.id WHERE n.copie_id=? AND i.critere_id=c.id),0) "
+                        + "ON n.cible='I:'||c.id||':'||i.id "
+                        + "WHERE n.copie_id=? AND i.critere_id=COALESCE(c.rubrique_id,c.id)),0) "
                         + "ELSE COALESCE((SELECT n.points FROM note n WHERE n.copie_id=? "
                         + "AND n.cible='C:'||c.id),0) END),0) total "
                         + "FROM critere c WHERE c.evaluation_id=?",
@@ -658,6 +707,8 @@ public class GradingController extends ViewSupport {
     @FXML private void overrideDeduction() { safe(this::customizeDeductionLoss); }
     /** Ouvre la fenêtre de gestion des déductions de la copie sélectionnée. */
     @FXML private void manageDeductions() { safe(this::showDeductions); }
+    /** Applique la note maximale et sélectionne les blocs maximaux du critère courant. */
+    @FXML private void quickCorrectCriterion() { safe(this::applyMaximumCorrection); }
     /** Sélectionne la copie précédente dans la liste. */
     @FXML private void previousCopy() { selectAdjacentCopy(-1); }
     /** Sélectionne la copie suivante dans la liste. */
@@ -701,7 +752,7 @@ public class GradingController extends ViewSupport {
         id(criterion, "Sélectionnez un critère.");
         id(block, "Sélectionnez un bloc.");
         id(copy, "Sélectionnez une copie.");
-        if (number(block.data(), "critere_id") != criterion.id()) {
+        if (number(block.data(), "critere_id") != rubricId(criterion)) {
             throw new IllegalArgumentException("Le bloc ne correspond pas au critère sélectionné.");
         }
         long seriesId = number(block.data(), "serie_id");
@@ -741,7 +792,7 @@ public class GradingController extends ViewSupport {
                 values -> notBlank(values.get(0)) && validDecimal(values.get(1), true),
                 "Le texte est obligatoire et la perte doit être un nombre positif ou nul.", "", "0");
         if (fields.isEmpty()) return;
-        db.insert("INSERT INTO commentaire(critere_id,texte,perte) VALUES(?,?,?)", criterion.id(),
+        db.insert("INSERT INTO commentaire(critere_id,texte,perte) VALUES(?,?,?)", rubricId(criterion),
                 required(fields.get().get(0), "Le texte"), decimal(fields.get().get(1), true));
         loadComments();
     }
@@ -769,7 +820,7 @@ public class GradingController extends ViewSupport {
         Row criterion = gradingCriteria.getSelectionModel().getSelectedItem();
         id(comment, "Sélectionnez un commentaire.");
         id(criterion, "Sélectionnez un critère.");
-        if (number(comment.data(), "critere_id") != criterion.id()) {
+        if (number(comment.data(), "critere_id") != rubricId(criterion)) {
             throw new IllegalArgumentException("Le commentaire ne correspond pas au critère sélectionné.");
         }
         long uses = ((Number) db.query("SELECT COUNT(*) AS total FROM commentaire_choisi WHERE commentaire_id=?",
@@ -804,13 +855,15 @@ public class GradingController extends ViewSupport {
         id(comment, "Sélectionnez un commentaire.");
         id(criterion, "Sélectionnez un critère.");
         id(copy, "Sélectionnez une copie.");
-        if (number(comment.data(), "critere_id") != criterion.id()) {
+        if (number(comment.data(), "critere_id") != rubricId(criterion)) {
             throw new IllegalArgumentException("Le commentaire ne correspond pas au critère sélectionné.");
         }
         if (comment.data().get("selected") != null) {
-            db.execute("DELETE FROM commentaire_choisi WHERE copie_id=? AND commentaire_id=?", copy.id(), comment.id());
+            db.execute("DELETE FROM commentaire_choisi WHERE copie_id=? AND critere_id=? AND commentaire_id=?",
+                    copy.id(), criterion.id(), comment.id());
         } else {
-            db.insert("INSERT INTO commentaire_choisi(copie_id,commentaire_id) VALUES(?,?)", copy.id(), comment.id());
+            db.insert("INSERT INTO commentaire_choisi(copie_id,critere_id,commentaire_id) VALUES(?,?,?)",
+                    copy.id(), criterion.id(), comment.id());
         }
         loadComments();
     }
@@ -828,8 +881,11 @@ public class GradingController extends ViewSupport {
                 "La perte doit être vide ou être un nombre positif ou nul.", text(comment.data(), "perte_override"));
         if (fields.isEmpty()) return;
         String value = fields.get().get(0).trim();
-        db.execute("UPDATE commentaire_choisi SET perte_override=? WHERE copie_id=? AND commentaire_id=?",
-                value.isEmpty() ? null : decimal(value, true), copy.id(), comment.id());
+        Row criterion = gradingCriteria.getSelectionModel().getSelectedItem();
+        id(criterion, "Sélectionnez un critère.");
+        db.execute("UPDATE commentaire_choisi SET perte_override=? "
+                        + "WHERE copie_id=? AND critere_id=? AND commentaire_id=?",
+                value.isEmpty() ? null : decimal(value, true), copy.id(), criterion.id(), comment.id());
         loadComments();
     }
 
@@ -994,6 +1050,66 @@ public class GradingController extends ViewSupport {
         BigDecimal points = weight.multiply(BigDecimal.valueOf(percentage))
                 .divide(BigDecimal.valueOf(100), 1, RoundingMode.HALF_UP);
         criterionPoints.setText(formatNumber(points));
+    }
+
+    /** Attribue la note maximale et le bloc de niveau maximal de chaque série au critère courant. */
+    private void applyMaximumCorrection() throws Exception {
+        Row criterion = gradingCriteria.getSelectionModel().getSelectedItem();
+        Row copy = main.selectedCopy();
+        id(criterion, "Sélectionnez un critère.");
+        id(copy, "Sélectionnez une copie.");
+        long rubricId = rubricId(criterion);
+        List<Map<String, Object>> indicators = db.query(
+                "SELECT id,ponderation FROM indicateur WHERE critere_id=? ORDER BY ordre,id", rubricId);
+        if (isIndicatorMode(criterion)
+                && indicators.stream().anyMatch(indicator -> indicator.get("ponderation") == null)) {
+            throw new IllegalStateException(
+                    "Définissez un maximum pour chaque indicateur avant d'utiliser la correction rapide.");
+        }
+        List<Map<String, Object>> series = db.query(
+                "SELECT sb.id series_id,(SELECT b.id FROM bloc b JOIN niveau n ON n.id=b.niveau_id "
+                        + "WHERE b.serie_id=sb.id ORDER BY "
+                        + "CASE WHEN n.maximum IS NULL AND n.minimum IS NULL THEN 0 ELSE 1 END DESC,"
+                        + "COALESCE(n.maximum,n.minimum) DESC,n.minimum DESC,n.id DESC,b.id DESC LIMIT 1) block_id "
+                        + "FROM indicateur i JOIN serie_bloc sb ON sb.indicateur_id=i.id "
+                        + "WHERE i.critere_id=? ORDER BY i.ordre,i.id,sb.ordre,sb.id",
+                rubricId);
+
+        db.beginTransaction();
+        try {
+            if (isIndicatorMode(criterion)) {
+                for (Map<String, Object> indicator : indicators) {
+                    long indicatorId = number(indicator, "id");
+                    db.execute("INSERT INTO note(copie_id,cible,points) VALUES(?,?,?) "
+                                    + "ON CONFLICT(copie_id,cible) DO UPDATE SET points=excluded.points",
+                            copy.id(), indicatorNoteTarget(criterion.id(), indicatorId),
+                            indicator.get("ponderation"));
+                }
+            } else {
+                db.execute("INSERT INTO note(copie_id,cible,points) VALUES(?,?,?) "
+                                + "ON CONFLICT(copie_id,cible) DO UPDATE SET points=excluded.points",
+                        copy.id(), "C:" + criterion.id(), criterion.data().get("ponderation"));
+            }
+            db.execute("DELETE FROM choix WHERE copie_id=? AND critere_id=?", copy.id(), criterion.id());
+            for (Map<String, Object> seriesRow : series) {
+                if (seriesRow.get("block_id") == null) continue;
+                db.execute("INSERT INTO choix(copie_id,critere_id,bloc_id,serie_id) VALUES(?,?,?,?)",
+                        copy.id(), criterion.id(), seriesRow.get("block_id"), seriesRow.get("series_id"));
+            }
+            db.commit();
+        } catch (Exception exception) {
+            try {
+                db.rollback();
+            } catch (Exception rollbackFailure) {
+                exception.addSuppressed(rollbackFailure);
+            }
+            throw exception;
+        } finally {
+            db.endTransaction();
+        }
+        refresh();
+        main.refreshCopyStatus();
+        main.refreshSummary();
     }
 
     private void updateQuickPointButtons(Row criterion) {

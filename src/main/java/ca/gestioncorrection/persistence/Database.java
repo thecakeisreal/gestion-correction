@@ -48,9 +48,11 @@ public final class Database implements AutoCloseable {
             s.executeUpdate("CREATE TABLE IF NOT EXISTS copie_fichier_anonyme (copie_id INTEGER NOT NULL REFERENCES copie(id) ON DELETE CASCADE, chemin_original TEXT NOT NULL, chemin_anonyme TEXT NOT NULL, PRIMARY KEY(copie_id,chemin_original), UNIQUE(copie_id,chemin_anonyme))");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS niveau (id INTEGER PRIMARY KEY, evaluation_id INTEGER NOT NULL REFERENCES evaluation(id), nom TEXT NOT NULL, minimum REAL, maximum REAL)");
             migrateOptionalLevelRanges();
-            s.executeUpdate("CREATE TABLE IF NOT EXISTS critere (id INTEGER PRIMARY KEY, evaluation_id INTEGER NOT NULL REFERENCES evaluation(id), region TEXT NOT NULL DEFAULT '', nom TEXT NOT NULL, indicateur TEXT NOT NULL, ponderation REAL NOT NULL, mode_points TEXT NOT NULL DEFAULT 'CRITERE')");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS critere (id INTEGER PRIMARY KEY, evaluation_id INTEGER NOT NULL REFERENCES evaluation(id), region TEXT NOT NULL DEFAULT '', nom TEXT NOT NULL, indicateur TEXT NOT NULL, ponderation REAL NOT NULL, mode_points TEXT NOT NULL DEFAULT 'CRITERE', rubrique_id INTEGER REFERENCES critere(id))");
             ensureColumn("critere", "mode_points", "TEXT NOT NULL DEFAULT 'CRITERE'");
-            s.executeUpdate("CREATE TABLE IF NOT EXISTS indicateur (id INTEGER PRIMARY KEY, critere_id INTEGER NOT NULL REFERENCES critere(id), texte TEXT NOT NULL, ordre INTEGER NOT NULL DEFAULT 0)");
+            ensureColumn("critere", "rubrique_id", "INTEGER REFERENCES critere(id)");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS indicateur (id INTEGER PRIMARY KEY, critere_id INTEGER NOT NULL REFERENCES critere(id), texte TEXT NOT NULL, ordre INTEGER NOT NULL DEFAULT 0, ponderation REAL)");
+            ensureColumn("indicateur", "ponderation", "REAL");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS serie_bloc (id INTEGER PRIMARY KEY, indicateur_id INTEGER NOT NULL REFERENCES indicateur(id), nom TEXT NOT NULL, ordre INTEGER NOT NULL DEFAULT 0)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS bloc (id INTEGER PRIMARY KEY, critere_id INTEGER NOT NULL REFERENCES critere(id), serie_id INTEGER REFERENCES serie_bloc(id), niveau_id INTEGER NOT NULL REFERENCES niveau(id), texte TEXT NOT NULL)");
             ensureColumn("bloc", "serie_id", "INTEGER REFERENCES serie_bloc(id)");
@@ -60,8 +62,10 @@ public final class Database implements AutoCloseable {
             migrateIndicatorSeries();
             s.executeUpdate("CREATE TABLE IF NOT EXISTS commentaire (id INTEGER PRIMARY KEY, critere_id INTEGER NOT NULL REFERENCES critere(id), texte TEXT NOT NULL, perte REAL NOT NULL)");
             migrateCommentsToCriteria();
-            s.executeUpdate("CREATE TABLE IF NOT EXISTS commentaire_choisi (copie_id INTEGER NOT NULL REFERENCES copie(id), commentaire_id INTEGER NOT NULL REFERENCES commentaire(id), perte_override REAL, PRIMARY KEY(copie_id,commentaire_id))");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS commentaire_choisi (copie_id INTEGER NOT NULL REFERENCES copie(id), critere_id INTEGER NOT NULL REFERENCES critere(id), commentaire_id INTEGER NOT NULL REFERENCES commentaire(id), perte_override REAL, PRIMARY KEY(copie_id,critere_id,commentaire_id))");
+            migrateCommentChoicesToCriteria();
             s.executeUpdate("CREATE TABLE IF NOT EXISTS note (copie_id INTEGER NOT NULL REFERENCES copie(id), cible TEXT NOT NULL, points REAL NOT NULL, PRIMARY KEY(copie_id,cible))");
+            migrateIndicatorNotesToCriteria();
             s.executeUpdate("CREATE TABLE IF NOT EXISTS deduction (id INTEGER PRIMARY KEY, evaluation_id INTEGER NOT NULL REFERENCES evaluation(id), texte TEXT NOT NULL, perte REAL NOT NULL)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS deduction_choisie (copie_id INTEGER NOT NULL REFERENCES copie(id), deduction_id INTEGER NOT NULL REFERENCES deduction(id), perte_override REAL, PRIMARY KEY(copie_id,deduction_id))");
             migrateLegacyDeductions();
@@ -257,8 +261,9 @@ public final class Database implements AutoCloseable {
         try (Statement statement = connection.createStatement()) {
             statement.executeUpdate("CREATE INDEX IF NOT EXISTS bloc_serie_niveau_idx ON bloc(serie_id,niveau_id,id)");
             statement.executeUpdate("CREATE INDEX IF NOT EXISTS choix_copie_serie_idx ON choix(copie_id,serie_id)");
-            statement.executeUpdate("CREATE TRIGGER IF NOT EXISTS critere_default_indicator "
-                    + "AFTER INSERT ON critere BEGIN "
+            statement.executeUpdate("DROP TRIGGER IF EXISTS critere_default_indicator");
+            statement.executeUpdate("CREATE TRIGGER critere_default_indicator "
+                    + "AFTER INSERT ON critere WHEN NEW.rubrique_id IS NULL BEGIN "
                     + "INSERT INTO indicateur(critere_id,texte,ordre) VALUES(NEW.id,NEW.indicateur,1); END");
             statement.executeUpdate("CREATE TRIGGER IF NOT EXISTS indicateur_default_series "
                     + "AFTER INSERT ON indicateur BEGIN "
@@ -273,6 +278,56 @@ public final class Database implements AutoCloseable {
                     + "UPDATE choix SET serie_id=(SELECT b.serie_id FROM bloc b WHERE b.id=NEW.bloc_id) "
                     + "WHERE copie_id=NEW.copie_id AND critere_id=NEW.critere_id AND bloc_id=NEW.bloc_id; END");
         }
+    }
+
+    /** Migre les sélections de commentaires pour les distinguer entre critères liés. */
+    private void migrateCommentChoicesToCriteria() throws SQLException {
+        Map<String, Integer> columns = new LinkedHashMap<>();
+        try (Statement statement = connection.createStatement();
+             ResultSet result = statement.executeQuery("PRAGMA table_info(commentaire_choisi)")) {
+            while (result.next()) {
+                columns.put(result.getString("name"), result.getInt("pk"));
+            }
+        }
+        if (columns.size() == 4 && Integer.valueOf(1).equals(columns.get("copie_id"))
+                && Integer.valueOf(2).equals(columns.get("critere_id"))
+                && Integer.valueOf(3).equals(columns.get("commentaire_id"))) return;
+
+        String criterionId = columns.containsKey("critere_id") ? "cc.critere_id" : "c.critere_id";
+        boolean autoCommit = connection.getAutoCommit();
+        connection.setAutoCommit(false);
+        try (Statement statement = connection.createStatement()) {
+            statement.executeUpdate("CREATE TABLE commentaire_choisi_link_migration ("
+                    + "copie_id INTEGER NOT NULL REFERENCES copie(id), "
+                    + "critere_id INTEGER NOT NULL REFERENCES critere(id), "
+                    + "commentaire_id INTEGER NOT NULL REFERENCES commentaire(id), "
+                    + "perte_override REAL, PRIMARY KEY(copie_id,critere_id,commentaire_id))");
+            statement.executeUpdate("INSERT OR IGNORE INTO commentaire_choisi_link_migration"
+                    + "(copie_id,critere_id,commentaire_id,perte_override) "
+                    + "SELECT cc.copie_id," + criterionId + ",cc.commentaire_id,cc.perte_override "
+                    + "FROM commentaire_choisi cc JOIN commentaire c ON c.id=cc.commentaire_id");
+            statement.executeUpdate("DROP TABLE commentaire_choisi");
+            statement.executeUpdate("ALTER TABLE commentaire_choisi_link_migration RENAME TO commentaire_choisi");
+            connection.commit();
+        } catch (SQLException exception) {
+            try {
+                connection.rollback();
+            } catch (SQLException rollbackFailure) {
+                exception.addSuppressed(rollbackFailure);
+            }
+            throw exception;
+        } finally {
+            connection.setAutoCommit(autoCommit);
+        }
+    }
+
+    /** Convertit les anciennes notes d'indicateur en clés distinctes par critère. */
+    private void migrateIndicatorNotesToCriteria() throws SQLException {
+        execute("UPDATE note SET cible='I:'||(SELECT i.critere_id||':'||i.id FROM indicateur i "
+                        + "WHERE i.id=CAST(substr(note.cible,3) AS INTEGER)) "
+                        + "WHERE cible LIKE 'I:%' AND instr(substr(cible,3),':')=0 "
+                        + "AND EXISTS (SELECT 1 FROM indicateur i "
+                        + "WHERE i.id=CAST(substr(note.cible,3) AS INTEGER))");
     }
 
     /** Ajoute une colonne si la base existante ne la possède pas encore. */

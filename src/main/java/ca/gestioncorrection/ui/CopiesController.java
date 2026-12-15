@@ -79,7 +79,7 @@ public class CopiesController extends ViewSupport {
         copies.disableProperty().bind(noEvaluation);
         scanButton.disableProperty().bind(noSource);
         addCopyButton.disableProperty().bind(noEvaluation);
-        editStudentButton.disableProperty().bind(noEvaluation.or(noCopy));
+        editStudentButton.disableProperty().bind(noEvaluation.or(noCopy).or(selectedAnonymous));
         deleteCopyButton.disableProperty().bind(noEvaluation.or(noCopy));
         deleteAllCopiesButton.disableProperty().bind(noEvaluation.or(noCopies));
         anonymiseButton.disableProperty().bind(noSource.or(noCopy).or(selectedAnonymous));
@@ -123,20 +123,24 @@ public class CopiesController extends ViewSupport {
                         + "WHERE c.evaluation_id=cp.evaluation_id) AND NOT EXISTS "
                         + "(SELECT 1 FROM critere c WHERE c.evaluation_id=cp.evaluation_id "
                         + "AND (EXISTS (SELECT 1 FROM serie_bloc sb JOIN indicateur i "
-                        + "ON i.id=sb.indicateur_id WHERE i.critere_id=c.id AND NOT EXISTS "
-                        + "(SELECT 1 FROM choix ch WHERE ch.copie_id=cp.id AND ch.serie_id=sb.id)) "
+                        + "ON i.id=sb.indicateur_id WHERE i.critere_id=COALESCE(c.rubrique_id,c.id) "
+                        + "AND NOT EXISTS (SELECT 1 FROM choix ch WHERE ch.copie_id=cp.id "
+                        + "AND ch.critere_id=c.id AND ch.serie_id=sb.id)) "
                         + "OR (c.mode_points='CRITERE' AND NOT EXISTS (SELECT 1 FROM note n "
                         + "WHERE n.copie_id=cp.id AND n.cible='C:'||c.id)) "
                         + "OR (c.mode_points='INDICATEUR' AND EXISTS (SELECT 1 FROM indicateur i "
-                        + "WHERE i.critere_id=c.id AND NOT EXISTS (SELECT 1 FROM note n "
-                        + "WHERE n.copie_id=cp.id AND n.cible='I:'||i.id))))) "
+                        + "WHERE i.critere_id=COALESCE(c.rubrique_id,c.id) AND NOT EXISTS (SELECT 1 FROM note n "
+                        + "WHERE n.copie_id=cp.id AND n.cible='I:'||c.id||':'||i.id))))) "
                         + "THEN 1 ELSE 0 END corrected "
-                        + "FROM copie cp WHERE cp.evaluation_id=? ORDER BY cp.nom,cp.prenom,cp.dossier", row ->
+                        + "FROM copie cp WHERE cp.evaluation_id=? ORDER BY "
+                        + "CASE WHEN cp.anonyme=1 THEN cp.dossier ELSE cp.nom END,"
+                        + "CASE WHEN cp.anonyme=1 THEN cp.dossier ELSE cp.prenom END,cp.dossier", row ->
                 text(row, "dossier")
-                        + (text(row, "nom").isBlank() ? ""
-                        : " — " + text(row, "nom") + ", " + text(row, "prenom")
-                                + (text(row, "da").isBlank() ? "" : " (" + text(row, "da") + ")"))
-                        + (number(row, "anonyme") == 1 ? " — anonyme" : "")
+                        + (number(row, "anonyme") == 1 ? " — anonyme"
+                                : text(row, "nom").isBlank() ? ""
+                                        : " — " + text(row, "nom") + ", " + text(row, "prenom")
+                                                + (text(row, "da").isBlank()
+                                                        ? "" : " (" + text(row, "da") + ")"))
                         + (number(row, "plagiat") != 0 ? "\nPlagiat"
                         : number(row, "corrected") == 1 ? "\n✓ Corrigée" : "\nÀ corriger"), main.evaluationId()));
     }
@@ -199,6 +203,9 @@ public class CopiesController extends ViewSupport {
     private void associateStudent() throws Exception {
         Row copy = selectedCopy();
         id(copy, "Sélectionnez une copie.");
+        if (number(copy.data(), "anonyme") != 0) {
+            throw new IllegalStateException("Désanonymisez la copie avant de consulter son association.");
+        }
         Optional<List<String>> fields = form("Associer l'étudiant",
                 new String[]{"Nom", "Prénom", "Numéro de DA (facultatif)"},
                 values -> notBlank(values.get(0)) && notBlank(values.get(1)),

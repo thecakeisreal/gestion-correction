@@ -36,6 +36,8 @@
             <Label fx:id="indicatorPointsHint" styleClass="validation-hint" wrapText="true"
                    text="La somme des points des indicateurs ne peut pas dépasser la pondération du critère."
                    visible="false" managed="false"/>
+            <Button fx:id="quickCorrectionButton" text="Correction rapide (100 %)"
+                    onAction="#quickCorrectCriterion" maxWidth="Infinity"/>
         </VBox>
         <VBox spacing="6" minWidth="200" HBox.hgrow="ALWAYS" styleClass="content-card">
             <Label text="Indicateur" styleClass="section-title"/>

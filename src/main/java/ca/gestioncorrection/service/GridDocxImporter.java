@@ -46,10 +46,15 @@ public final class GridDocxImporter {
         }
     }
 
-    /** Indicateur et séries de blocs qui lui sont associées. */
-    public record Indicator(String text, List<Series> series) {
+    /** Indicateur, pondération facultative et séries de blocs qui lui sont associées. */
+    public record Indicator(String text, Double weight, List<Series> series) {
         public Indicator {
             series = List.copyOf(series);
+        }
+
+        /** Crée un indicateur sans pondération propre. */
+        public Indicator(String text, List<Series> series) {
+            this(text, null, series);
         }
     }
 
@@ -135,7 +140,7 @@ public final class GridDocxImporter {
                 for (Series series : indicator.series()) {
                     orderedSeries.add(new Series(series.name(), reorderLevels(series.blocksByLevel(), reverseOrder)));
                 }
-                orderedIndicators.add(new Indicator(indicator.text(), orderedSeries));
+                orderedIndicators.add(new Indicator(indicator.text(), indicator.weight(), orderedSeries));
             }
             orderedCriteria.add(new Criterion(criterion.region(), criterion.name(), criterion.indicator(),
                     criterion.weight(), reorderLevels(criterion.blocksByLevel(), reverseOrder),
@@ -192,10 +197,12 @@ public final class GridDocxImporter {
                     long indicatorId;
                     if (indicatorIndex == 0) {
                         indicatorId = ((Number) defaultIndicators.get(0).get("id")).longValue();
-                        db.execute("UPDATE indicateur SET texte=? WHERE id=?", indicator.text(), indicatorId);
+                        db.execute("UPDATE indicateur SET texte=?,ponderation=? WHERE id=?",
+                                indicator.text(), indicator.weight(), indicatorId);
                     } else {
-                        indicatorId = db.insert("INSERT INTO indicateur(critere_id,texte,ordre) VALUES(?,?,?)",
-                                criterionId, indicator.text(), indicatorIndex + 1);
+                        indicatorId = db.insert(
+                                "INSERT INTO indicateur(critere_id,texte,ordre,ponderation) VALUES(?,?,?,?)",
+                                criterionId, indicator.text(), indicatorIndex + 1, indicator.weight());
                     }
                     List<Map<String, Object>> defaultSeries = db.query(
                             "SELECT id FROM serie_bloc WHERE indicateur_id=? ORDER BY ordre,id", indicatorId);
@@ -285,6 +292,7 @@ public final class GridDocxImporter {
                 + "(SELECT id FROM critere WHERE evaluation_id=?))", evaluationId);
         db.execute("DELETE FROM indicateur WHERE critere_id IN "
                 + "(SELECT id FROM critere WHERE evaluation_id=?)", evaluationId);
+        db.execute("UPDATE critere SET rubrique_id=NULL WHERE evaluation_id=?", evaluationId);
         db.execute("DELETE FROM critere WHERE evaluation_id=?", evaluationId);
         db.execute("DELETE FROM niveau WHERE evaluation_id=?", evaluationId);
     }
@@ -352,34 +360,36 @@ public final class GridDocxImporter {
                     throw invalid("Ligne " + (index + 1)
                             + " invalide : la fusion de l'indicateur n'a pas de ligne initiale.");
                 }
-                if (!"CRITERE".equals(currentCriterion.pointsMode)) {
-                    throw invalid("Ligne " + (index + 1) + " invalide : le format par série utilise la saisie "
-                            + "des points par critère.");
-                }
                 int lastIndicator = currentCriterion.indicators.size() - 1;
                 Indicator indicator = currentCriterion.indicators.get(lastIndicator);
                 List<Series> series = new ArrayList<>(indicator.series());
                 series.add(new Series("Série " + (series.size() + 1),
                         blockCells.stream().map(GridDocxImporter::parseSeriesBlocks).toList()));
-                currentCriterion.indicators.set(lastIndicator, new Indicator(indicator.text(), series));
+                currentCriterion.indicators.set(lastIndicator,
+                        new Indicator(indicator.text(), indicator.weight(), series));
             } else if (indicatorMergeStart) {
-                if (currentCriterion.pointsMode != null && !"CRITERE".equals(currentCriterion.pointsMode)) {
-                    throw invalid("Ligne " + (index + 1) + " invalide : le format par série utilise la saisie "
-                            + "des points par critère.");
-                }
-                currentCriterion.pointsMode = "CRITERE";
-                currentCriterion.indicators.add(new Indicator(indicatorCell, List.of(new Series("Série 1",
-                        blockCells.stream().map(GridDocxImporter::parseSeriesBlocks).toList()))));
+                String rowMode = pointsMode(indicatorCell);
+                if (rowMode != null) currentCriterion.setPointsMode(rowMode);
+                currentCriterion.indicators.add(new Indicator(indicatorText(indicatorCell),
+                        optionalPoints(cellText(cells.get(2))),
+                        List.of(new Series("Série 1",
+                                blockCells.stream().map(GridDocxImporter::parseSeriesBlocks).toList()))));
             } else {
                 List<String> blockText = blockCells.stream().map(GridDocxImporter::cellText).toList();
-                ParsedHierarchy hierarchy = parseHierarchy(indicatorCell, blockText);
-                if (currentCriterion.pointsMode != null
-                        && !currentCriterion.pointsMode.equals(hierarchy.pointsMode())) {
-                    throw invalid("Ligne " + (index + 1) + " invalide : le mode de saisie des points diffère des "
-                            + "autres indicateurs du même critère.");
+                String rowMode = pointsMode(indicatorCell);
+                ParsedHierarchy hierarchy = parseHierarchy(withoutPointsMode(indicatorCell), blockText);
+                String hierarchyMode = rowMode == null ? hierarchy.pointsMode() : rowMode;
+                if (rowMode != null) currentCriterion.setPointsMode(rowMode);
+                if (hierarchy.pointsMode().equals("INDICATEUR")) {
+                    currentCriterion.setPointsMode(hierarchyMode);
                 }
-                currentCriterion.pointsMode = hierarchy.pointsMode();
-                currentCriterion.indicators.addAll(hierarchy.indicators());
+                if (hierarchy.indicators().size() == 1) {
+                    Indicator indicator = hierarchy.indicators().get(0);
+                    currentCriterion.indicators.add(new Indicator(indicator.text(),
+                            optionalPoints(cellText(cells.get(2))), indicator.series()));
+                } else {
+                    currentCriterion.indicators.addAll(hierarchy.indicators());
+                }
             }
             if (hasCommentColumn) {
                 List<Comment> comments = parseComments(cellText(cells.get(cells.size() - 1)));
@@ -412,7 +422,7 @@ public final class GridDocxImporter {
     private static ParsedHierarchy parseHierarchy(String indicatorCell, List<String> blockCells) {
         List<String> lines = List.of(indicatorCell.split("\\R", -1));
         boolean structured = lines.stream()
-                .anyMatch(line -> line.matches("^Mode de points : (CRITERE|INDICATEUR)$"));
+                .anyMatch(line -> line.matches("^Indicateur \\d+ :(?: ?.*)$"));
         if (!structured) {
             List<List<List<String>>> blocksBySeriesAndLevel = blockCells.stream()
                     .map(GridDocxImporter::parseBlockSeries).toList();
@@ -518,6 +528,10 @@ public final class GridDocxImporter {
             if (indicator.text().isBlank() || indicator.series().isEmpty()) {
                 throw invalid("Chaque indicateur doit avoir un texte et au moins une série de blocs.");
             }
+            if (indicator.weight() != null
+                    && (!Double.isFinite(indicator.weight()) || indicator.weight() < 0)) {
+                throw invalid("La pondération d'un indicateur doit être un nombre positif ou nul.");
+            }
             for (Series series : indicator.series()) {
                 if (series.name().isBlank() || series.blocksByLevel().size() != levelCount) {
                     throw invalid("Chaque série doit avoir un nom et une entrée pour chaque niveau; "
@@ -533,7 +547,7 @@ public final class GridDocxImporter {
     private static final class CriterionDraft {
         final String region;
         final String name;
-        final double weight;
+        final double declaredWeight;
         final List<Indicator> indicators = new ArrayList<>();
         final List<Comment> comments = new ArrayList<>();
         String pointsMode;
@@ -541,14 +555,28 @@ public final class GridDocxImporter {
         CriterionDraft(String region, String name, double weight) {
             this.region = region;
             this.name = name;
-            this.weight = weight;
+            this.declaredWeight = weight;
         }
 
         Criterion toCriterion() {
             if (indicators.isEmpty()) throw invalid("Un critère doit contenir au moins un indicateur.");
             List<List<String>> blocks = indicators.get(0).series().get(0).blocksByLevel();
-            return new Criterion(region, name, indicators.get(0).text(), weight, blocks,
-                    comments, pointsMode, indicators);
+            boolean allIndicatorsWeighted = indicators.stream().allMatch(indicator -> indicator.weight() != null);
+            String resolvedMode = pointsMode == null
+                    ? indicators.size() > 1 && allIndicatorsWeighted ? "INDICATEUR" : "CRITERE"
+                    : pointsMode;
+            double criterionWeight = resolvedMode.equals("INDICATEUR") && allIndicatorsWeighted
+                    ? indicators.stream().mapToDouble(Indicator::weight).sum() : declaredWeight;
+            return new Criterion(region, name, indicators.get(0).text(), criterionWeight, blocks,
+                    comments, resolvedMode, indicators);
+        }
+
+        /** Refuse les métadonnées qui attribuent des modes différents au même critère. */
+        void setPointsMode(String mode) {
+            if (pointsMode != null && !pointsMode.equals(mode)) {
+                throw invalid("Le mode de saisie des points diffère des autres indicateurs du même critère.");
+            }
+            pointsMode = mode;
         }
     }
 
@@ -638,6 +666,41 @@ public final class GridDocxImporter {
         int separator = value.lastIndexOf('/');
         if (separator < 0) return value.trim();
         return value.substring(separator + 1).trim();
+    }
+
+    /** Lit une pondération d'indicateur facultative dans la colonne « Points ». */
+    private static Double optionalPoints(String value) {
+        String points = weightCell(value);
+        if (points.isBlank() || points.equals("—") || points.equals("-")) return null;
+        double result = parseNumber(points, "pondération d'un indicateur");
+        if (result < 0) throw invalid("La pondération d'un indicateur doit être un nombre positif ou nul.");
+        return result;
+    }
+
+    /** Lit le mode conservé dans les documents DOCX exportés par l'application. */
+    private static String pointsMode(String value) {
+        for (String line : value.split("\\R")) {
+            Matcher mode = Pattern.compile("^Mode de points : (CRITERE|INDICATEUR)$").matcher(line.trim());
+            if (mode.matches()) return mode.group(1);
+        }
+        return null;
+    }
+
+    /** Supprime le marqueur de mode avant d'analyser les indicateurs structurés. */
+    private static String withoutPointsMode(String value) {
+        return value.lines().filter(line -> !line.trim().matches("^Mode de points : (CRITERE|INDICATEUR)$"))
+                .reduce((first, second) -> first + "\n" + second).orElse("");
+    }
+
+    /** Lit le texte visible d'un indicateur exporté avec ses métadonnées de grille. */
+    private static String indicatorText(String value) {
+        StringBuilder text = new StringBuilder();
+        for (String line : withoutPointsMode(value).split("\\R", -1)) {
+            Matcher indicator = Pattern.compile("^Indicateur \\d+ :(?: ?(.*))$").matcher(line);
+            text.append(text.length() == 0 ? "" : "\n")
+                    .append(indicator.matches() ? indicator.group(1) : line);
+        }
+        return text.toString().trim();
     }
 
     /** Lit les textes descriptifs d'une colonne de niveau en ignorant les cellules vides. */

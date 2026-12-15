@@ -26,7 +26,7 @@ import java.util.Set;
  */
 public class MainController extends ViewSupport {
     /** Représente un bloc ou un commentaire à rechercher dans les copies de l'évaluation. */
-    private record AssignedItem(String type, long id, String criterion, String level, String text) {
+    private record AssignedItem(String type, long id, long criterionId, String criterion, String level, String text) {
         /** Retourne le libellé complet de l'élément, notamment pour la recherche textuelle. */
         private String label() {
             return type + " — " + criterion + (level.isBlank() ? "" : " / " + level) + " : " + text;
@@ -154,7 +154,7 @@ public class MainController extends ViewSupport {
     /** Synchronise la copie et les données de correction après un changement de sélection. */
     void copyChanged() throws Exception {
         gradingViewController.selectCopy(selectedCopy());
-        gradingViewController.refresh();
+        gradingViewController.refreshAfterCopyChange();
         updateStatus();
     }
 
@@ -314,16 +314,17 @@ public class MainController extends ViewSupport {
     private void displayAssignedCopies() throws Exception {
         long evaluation = evaluationId();
         List<AssignedItem> items = db.query(
-                "SELECT 'Bloc' kind,b.id,cr.nom critere,n.nom niveau,b.texte texte "
-                        + "FROM bloc b JOIN critere cr ON cr.id=b.critere_id "
+                "SELECT 'Bloc' kind,b.id,cr.id criterion_id,cr.nom critere,n.nom niveau,b.texte texte "
+                        + "FROM bloc b JOIN critere cr ON COALESCE(cr.rubrique_id,cr.id)=b.critere_id "
                         + "JOIN niveau n ON n.id=b.niveau_id WHERE cr.evaluation_id=? "
                         + "UNION ALL "
-                        + "SELECT 'Commentaire' kind,cm.id,cr.nom critere,'' niveau,cm.texte texte "
-                        + "FROM commentaire cm JOIN critere cr ON cr.id=cm.critere_id "
+                        + "SELECT 'Commentaire' kind,cm.id,cr.id criterion_id,cr.nom critere,'' niveau,cm.texte texte "
+                        + "FROM commentaire cm JOIN critere cr ON COALESCE(cr.rubrique_id,cr.id)=cm.critere_id "
                         + "WHERE cr.evaluation_id=? "
-                        + "ORDER BY 1,3,4,5,2", evaluation, evaluation).stream()
+                        + "ORDER BY 1,4,5,6,2", evaluation, evaluation).stream()
                         .map(row -> new AssignedItem(text(row, "kind"), number(row, "id"),
-                                text(row, "critere"), text(row, "niveau"), text(row, "texte"))).toList();
+                                number(row, "criterion_id"), text(row, "critere"),
+                                text(row, "niveau"), text(row, "texte"))).toList();
         if (items.isEmpty()) {
             info("Cette évaluation ne contient aucun bloc ni commentaire.");
             return;
@@ -464,13 +465,13 @@ public class MainController extends ViewSupport {
                 ? "SELECT cp.id FROM copie cp WHERE cp.evaluation_id=? AND EXISTS "
                         + "(SELECT 1 FROM choix ch JOIN bloc b ON b.id=ch.bloc_id "
                         + "JOIN critere cr ON cr.id=b.critere_id WHERE ch.copie_id=cp.id "
-                        + "AND b.id=? AND cr.evaluation_id=cp.evaluation_id)"
+                        + "AND b.id=? AND ch.critere_id=? AND cr.evaluation_id=cp.evaluation_id)"
                 : "SELECT cp.id FROM copie cp WHERE cp.evaluation_id=? AND EXISTS "
                         + "(SELECT 1 FROM commentaire_choisi cc JOIN commentaire cm ON cm.id=cc.commentaire_id "
                         + "JOIN critere cr ON cr.id=cm.critere_id WHERE cc.copie_id=cp.id "
-                        + "AND cm.id=? AND cr.evaluation_id=cp.evaluation_id)";
+                        + "AND cm.id=? AND cc.critere_id=? AND cr.evaluation_id=cp.evaluation_id)";
         Set<Long> assignedCopyIds = new HashSet<>();
-        for (Map<String, Object> row : db.query(sql, evaluation, item.id())) {
+        for (Map<String, Object> row : db.query(sql, evaluation, item.id(), item.criterionId())) {
             assignedCopyIds.add(number(row, "id"));
         }
         List<Row> assignedCopies = copiesViewController.copies().stream()

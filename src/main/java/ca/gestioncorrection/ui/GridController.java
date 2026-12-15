@@ -15,6 +15,8 @@ import javafx.stage.FileChooser;
 import javafx.stage.Stage;
 
 import java.io.File;
+import java.math.BigDecimal;
+import java.math.MathContext;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -36,6 +38,7 @@ public class GridController extends ViewSupport {
     @FXML private ComboBox<String> pointsMode;
     @FXML private Label totalPoints;
     @FXML private Button addCriterionButton;
+    @FXML private Button addLinkedCriterionButton;
     @FXML private Button modifyCriterionButton;
     @FXML private Button deleteCriterionButton;
     @FXML private Button addIndicatorButton;
@@ -84,6 +87,7 @@ public class GridController extends ViewSupport {
         levels.disableProperty().bind(noEvaluation);
         pointsMode.disableProperty().bind(noEvaluation.or(gridLocked).or(noCriterion));
         addCriterionButton.disableProperty().bind(gridReadOnly);
+        addLinkedCriterionButton.disableProperty().bind(gridReadOnly.or(noCriterion));
         addLevelButton.disableProperty().bind(gridReadOnly);
         modifyCriterionButton.disableProperty().bind(gridReadOnly.or(noCriterion));
         deleteCriterionButton.disableProperty().bind(gridReadOnly.or(noCriterion));
@@ -141,10 +145,12 @@ public class GridController extends ViewSupport {
                 "SELECT COALESCE(SUM(ponderation),0) total FROM critere WHERE evaluation_id=?", evaluation)
                 .get(0).get("total")).doubleValue();
         totalPoints.setText("Total des points : " + formatNumber(total));
-        setRows(criteria, rows("SELECT c.*,(SELECT COUNT(*) FROM indicateur i WHERE i.critere_id=c.id) "
+        setRows(criteria, rows("SELECT c.*,(SELECT COUNT(*) FROM indicateur i "
+                        + "WHERE i.critere_id=COALESCE(c.rubrique_id,c.id)) "
                         + "indicator_count FROM critere c WHERE c.evaluation_id=? ORDER BY c.region,c.id",
                 row -> (text(row, "region").isBlank() ? "" : text(row, "region") + " — ")
                         + text(row, "nom") + "\nIndicateurs : " + number(row, "indicator_count")
+                        + (row.get("rubrique_id") == null ? "" : "\nGrille liée")
                         + "\nPondération : " + formatNumber(row.get("ponderation")), evaluation));
         setRows(levels, rows("SELECT * FROM niveau WHERE evaluation_id=? ORDER BY minimum,id",
                 row -> row.get("minimum") == null || row.get("maximum") == null
@@ -163,8 +169,11 @@ public class GridController extends ViewSupport {
             blocks.getItems().clear();
             return;
         }
-        setRows(indicators, rows("SELECT * FROM indicateur WHERE critere_id=? ORDER BY ordre,id",
-                row -> text(row, "texte"), criterion.id()));
+        boolean indicatorPoints = "INDICATEUR".equals(text(criterion.data(), "mode_points"));
+        setRows(indicators, rows("SELECT * FROM indicateur WHERE critere_id=COALESCE(?,?) ORDER BY ordre,id",
+                row -> text(row, "texte") + (indicatorPoints && row.get("ponderation") != null
+                        ? "\nPoints maximum : " + formatNumber(row.get("ponderation")) : ""),
+                rowRubricId(criterion), rowRubricId(criterion)));
         if (indicators.getSelectionModel().getSelectedItem() == null && !indicators.getItems().isEmpty()) {
             indicators.getSelectionModel().selectFirst();
         }
@@ -208,6 +217,8 @@ public class GridController extends ViewSupport {
 
     /** Ouvre le formulaire de création d'un critère. */
     @FXML private void addCriterion() { safe(() -> editCriterion(false)); }
+    /** Crée une occurrence de critère qui réutilise la grille sélectionnée. */
+    @FXML private void addLinkedCriterion() { safe(this::createLinkedCriterion); }
     /** Ouvre le formulaire de modification du critère sélectionné. */
     @FXML private void modifyCriterion() { safe(() -> editCriterion(true)); }
     /** Supprime le critère sélectionné et ses données liées après confirmation. */
@@ -324,8 +335,9 @@ public class GridController extends ViewSupport {
         Row selected = criteria.getSelectionModel().getSelectedItem();
         if (edit) id(selected, "Sélectionnez un critère.");
         Map<String, Object> existing = edit ? selected.data() : Map.of();
+        long rubricId = edit ? rowRubricId(selected) : 0;
         String oldIndicator = edit ? db.query(
-                "SELECT texte FROM indicateur WHERE critere_id=? ORDER BY ordre,id LIMIT 1", selected.id())
+                "SELECT texte FROM indicateur WHERE critere_id=? ORDER BY ordre,id LIMIT 1", rubricId)
                 .stream().findFirst().map(row -> text(row, "texte")).orElse(text(existing, "indicateur")) : "";
         Optional<List<String>> fields = form(edit ? "Modifier le critère" : "Ajouter un critère",
                 new String[]{"Région (facultative)", "Critère d'évaluation", "Indicateur", "Pondération"},
@@ -341,17 +353,33 @@ public class GridController extends ViewSupport {
         String indicator = String.join("\n", values.get(2).lines()
                 .map(String::trim).filter(GridController::notBlank).toList());
         double weight = decimal(values.get(3), true);
+        double oldWeight = edit ? ((Number) existing.get("ponderation")).doubleValue() : 0;
+        if (edit && "INDICATEUR".equals(text(existing, "mode_points"))) {
+            double indicatorWeight = ((Number) db.query(
+                    "SELECT COALESCE(SUM(ponderation),0) total FROM indicateur WHERE critere_id=?",
+                    rubricId).get(0).get("total")).doubleValue();
+            double previousLimit = oldWeight > 0 ? oldWeight : weight;
+            if (indicatorWeight > previousLimit) {
+                throw new IllegalArgumentException("La pondération totale des indicateurs ne peut pas dépasser "
+                        + "celle du critère.");
+            }
+        }
         long criterionId;
         if (edit) {
             if (!region.equals(text(existing, "region"))
                     && !db.query("SELECT n.copie_id FROM note n JOIN copie cp ON cp.id=n.copie_id WHERE cp.evaluation_id=?", evaluation).isEmpty()) {
                 throw new IllegalArgumentException("La région ne peut pas être modifiée après la saisie de points pour cette évaluation.");
             }
-            db.execute("UPDATE critere SET region=?,nom=?,indicateur=?,ponderation=? WHERE id=?",
-                    region, name, indicator, weight, selected.id());
-            db.execute("UPDATE indicateur SET texte=? WHERE id=(SELECT id FROM indicateur "
+            transaction(() -> {
+                rescaleCriterionPoints(rubricId, oldWeight, weight, text(existing, "mode_points"));
+                db.execute("UPDATE critere SET region=?,nom=? WHERE id=?", region, name, selected.id());
+                db.execute("UPDATE critere SET indicateur=?,ponderation=? "
+                            + "WHERE COALESCE(rubrique_id,id)=?",
+                    indicator, weight, rubricId);
+                db.execute("UPDATE indicateur SET texte=? WHERE id=(SELECT id FROM indicateur "
                             + "WHERE critere_id=? ORDER BY ordre,id LIMIT 1)",
-                    indicator, selected.id());
+                    indicator, rubricId);
+            });
             criterionId = selected.id();
         } else {
             criterionId = db.insert("INSERT INTO critere(evaluation_id,region,nom,indicateur,ponderation) VALUES(?,?,?,?,?)",
@@ -365,35 +393,136 @@ public class GridController extends ViewSupport {
         }
     }
 
+    /** Crée un critère distinct qui réutilise la pondération et les définitions de la grille sélectionnée. */
+    private void createLinkedCriterion() throws Exception {
+        Row selected = criteria.getSelectionModel().getSelectedItem();
+        id(selected, "Sélectionnez le critère dont la grille sera réutilisée.");
+        long evaluation = main.evaluationId();
+        Optional<List<String>> fields = form("Ajouter un critère lié",
+                new String[]{"Région (facultative)", "Critère d'évaluation"},
+                values -> notBlank(values.get(1)), "Le critère est obligatoire.", "", "");
+        if (fields.isEmpty()) return;
+        long rubricId = rowRubricId(selected);
+        long criterionId = db.insert("INSERT INTO critere(evaluation_id,region,nom,indicateur,ponderation,"
+                        + "mode_points,rubrique_id) SELECT evaluation_id,?,?,indicateur,ponderation,"
+                        + "mode_points,? FROM critere WHERE id=? AND evaluation_id=?",
+                fields.get().get(0).trim(), required(fields.get().get(1), "Le critère"),
+                rubricId, selected.id(), evaluation);
+        main.refreshAll();
+        selectRow(criteria, criterionId);
+    }
+
+    /** Retourne le critère qui porte les définitions communes d'une grille. */
+    private static long rowRubricId(Row criterion) {
+        Object linkedId = criterion.data().get("rubrique_id");
+        return linkedId instanceof Number number ? number.longValue() : criterion.id();
+    }
+
     /** Crée ou modifie un indicateur du critère sélectionné. */
     private void editIndicator(boolean edit) throws Exception {
         Row criterion = criteria.getSelectionModel().getSelectedItem();
         id(criterion, "Sélectionnez un critère.");
+        long rubricId = rowRubricId(criterion);
         Row selected = indicators.getSelectionModel().getSelectedItem();
         if (edit) id(selected, "Sélectionnez un indicateur.");
+        boolean indicatorPoints = "INDICATEUR".equals(text(criterion.data(), "mode_points"));
+        double otherPoints = indicatorPoints ? ((Number) db.query(
+                edit ? "SELECT COALESCE(SUM(ponderation),0) total FROM indicateur WHERE critere_id=? AND id<>?"
+                        : "SELECT COALESCE(SUM(ponderation),0) total FROM indicateur WHERE critere_id=?",
+                edit ? new Object[]{rubricId, selected.id()} : new Object[]{rubricId})
+                .get(0).get("total")).doubleValue() : 0;
+        BigDecimal criterionWeight = new BigDecimal(criterion.data().get("ponderation").toString());
+        String oldPoints = edit && selected.data().get("ponderation") != null
+                ? selected.data().get("ponderation").toString() : "";
+        String[] labels = indicatorPoints
+                ? new String[]{"Texte de l'indicateur", "Points maximum"}
+                : new String[]{"Texte de l'indicateur"};
+        String[] initialValues = indicatorPoints
+                ? new String[]{edit ? text(selected.data(), "texte") : "", oldPoints}
+                : new String[]{edit ? text(selected.data(), "texte") : ""};
         Optional<List<String>> fields = form(edit ? "Modifier l'indicateur" : "Ajouter un indicateur",
-                new String[]{"Texte de l'indicateur"}, values -> notBlank(values.get(0)),
-                "Le texte de l'indicateur est obligatoire.",
-                edit ? text(selected.data(), "texte") : "");
+                labels, values -> {
+                    if (!notBlank(values.get(0))) return false;
+                    if (!indicatorPoints || values.get(1).isBlank()) return true;
+                    return validDecimal(values.get(1), true)
+                            && BigDecimal.valueOf(otherPoints)
+                                    .add(BigDecimal.valueOf(decimal(values.get(1), true)))
+                                    .compareTo(criterionWeight) <= 0;
+                }, indicatorPoints
+                        ? "Le texte est obligatoire. Les points maximum doivent être positifs ou nuls et leur somme "
+                                + "ne peut pas dépasser la pondération du critère."
+                        : "Le texte de l'indicateur est obligatoire.",
+                initialValues);
         if (fields.isEmpty()) return;
         String indicatorText = required(fields.get().get(0), "Le texte");
+        Double points = indicatorPoints && !fields.get().get(1).isBlank()
+                ? decimal(fields.get().get(1), true) : null;
         long indicatorId;
         if (edit) {
-            db.execute("UPDATE indicateur SET texte=? WHERE id=? AND critere_id=?",
-                    indicatorText, selected.id(), criterion.id());
-            db.execute("UPDATE critere SET indicateur=? WHERE id=? AND EXISTS "
-                            + "(SELECT 1 FROM indicateur WHERE id=? AND ordre=(SELECT MIN(ordre) "
-                            + "FROM indicateur WHERE critere_id=?))",
-                    indicatorText, criterion.id(), selected.id(), criterion.id());
+            Double oldWeight = selected.data().get("ponderation") instanceof Number number
+                    ? number.doubleValue() : null;
+            transaction(() -> {
+                if (indicatorPoints) {
+                    rescaleIndicatorPoints(rubricId, selected.id(), oldWeight, points);
+                    db.execute("UPDATE indicateur SET texte=?,ponderation=? WHERE id=? AND critere_id=?",
+                            indicatorText, points, selected.id(), rubricId);
+                } else {
+                    db.execute("UPDATE indicateur SET texte=? WHERE id=? AND critere_id=?",
+                            indicatorText, selected.id(), rubricId);
+                }
+                db.execute("UPDATE critere SET indicateur=? WHERE COALESCE(rubrique_id,id)=? AND EXISTS "
+                                + "(SELECT 1 FROM indicateur WHERE id=? AND ordre=(SELECT MIN(ordre) "
+                                + "FROM indicateur WHERE critere_id=?))",
+                        indicatorText, rubricId, selected.id(), rubricId);
+            });
             indicatorId = selected.id();
         } else {
             long order = db.query("SELECT COALESCE(MAX(ordre),0)+1 ordre FROM indicateur WHERE critere_id=?",
-                    criterion.id()).stream().mapToLong(row -> number(row, "ordre")).findFirst().orElse(1);
-            indicatorId = db.insert("INSERT INTO indicateur(critere_id,texte,ordre) VALUES(?,?,?)",
-                    criterion.id(), indicatorText, order);
+                    rubricId).stream().mapToLong(row -> number(row, "ordre")).findFirst().orElse(1);
+            indicatorId = db.insert(
+                    "INSERT INTO indicateur(critere_id,texte,ordre,ponderation) VALUES(?,?,?,?)",
+                    rubricId, indicatorText, order, points);
         }
         main.refreshAll();
         selectRow(indicators, indicatorId);
+    }
+
+    /** Préserve le ratio des notes lorsque la pondération du critère change. */
+    private void rescaleCriterionPoints(long rubricId, double oldWeight, double newWeight,
+                                        String pointsMode) throws Exception {
+        if (oldWeight <= 0 || Double.compare(oldWeight, newWeight) == 0) return;
+        double ratio = BigDecimal.valueOf(newWeight)
+                .divide(BigDecimal.valueOf(oldWeight), MathContext.DECIMAL128).doubleValue();
+        if ("INDICATEUR".equals(pointsMode)) {
+            db.execute("UPDATE note SET points=points * ? WHERE cible IN "
+                            + "(SELECT 'I:'||c.id||':'||i.id FROM critere c "
+                            + "JOIN indicateur i ON i.critere_id=? "
+                            + "WHERE COALESCE(c.rubrique_id,c.id)=? "
+                            + "AND i.ponderation IS NOT NULL AND i.ponderation<>0)",
+                    ratio, rubricId, rubricId);
+            db.execute("UPDATE indicateur SET ponderation=ponderation * ? "
+                            + "WHERE critere_id=? AND ponderation IS NOT NULL AND ponderation<>0",
+                    ratio, rubricId);
+        } else {
+            db.execute("UPDATE note SET points=points * ? WHERE cible IN "
+                            + "(SELECT 'C:'||id FROM critere WHERE COALESCE(rubrique_id,id)=?)",
+                    ratio, rubricId);
+        }
+    }
+
+    /** Préserve le ratio des notes de chaque occurrence liée lorsque le maximum d'un indicateur change. */
+    private void rescaleIndicatorPoints(long rubricId, long indicatorId,
+                                        Double oldWeight, Double newWeight) throws Exception {
+        if (oldWeight == null || newWeight == null || oldWeight <= 0
+                || Double.compare(oldWeight, newWeight) == 0) {
+            return;
+        }
+        double ratio = BigDecimal.valueOf(newWeight)
+                .divide(BigDecimal.valueOf(oldWeight), MathContext.DECIMAL128).doubleValue();
+        db.execute("UPDATE note SET points=points * ? WHERE cible IN "
+                        + "(SELECT 'I:'||c.id||':'||? FROM critere c "
+                        + "WHERE COALESCE(c.rubrique_id,c.id)=?)",
+                ratio, indicatorId, rubricId);
     }
 
     /** Modifie le nom d'une série ou en crée une nouvelle pour l'indicateur sélectionné. */
@@ -427,10 +556,14 @@ public class GridController extends ViewSupport {
         Row criterion = criteria.getSelectionModel().getSelectedItem();
         if (criterion == null) return;
         long evaluation = main.evaluationId();
+        long rubricId = rowRubricId(criterion);
         boolean hasPoints = !db.query("SELECT 1 FROM note n JOIN copie cp ON cp.id=n.copie_id "
-                        + "WHERE cp.evaluation_id=? AND (n.cible=? OR n.cible IN "
-                        + "(SELECT 'I:'||id FROM indicateur WHERE critere_id=?)) LIMIT 1",
-                evaluation, "C:" + criterion.id(), criterion.id()).isEmpty();
+                        + "WHERE cp.evaluation_id=? AND (n.cible IN "
+                        + "(SELECT 'C:'||id FROM critere WHERE COALESCE(rubrique_id,id)=?) "
+                        + "OR n.cible IN (SELECT 'I:'||c.id||':'||i.id FROM critere c "
+                        + "JOIN indicateur i ON i.critere_id=? "
+                        + "WHERE COALESCE(c.rubrique_id,c.id)=?)) LIMIT 1",
+                evaluation, rubricId, rubricId, rubricId).isEmpty();
         if (hasPoints) {
             loadingPointsMode = true;
             try {
@@ -441,8 +574,14 @@ public class GridController extends ViewSupport {
             info("Le mode de saisie ne peut pas être modifié après la saisie de points pour ce critère.");
             return;
         }
-        db.execute("UPDATE critere SET mode_points=? WHERE id=?",
-                "Par indicateur".equals(newValue) ? "INDICATEUR" : "CRITERE", criterion.id());
+        db.execute("UPDATE critere SET mode_points=? WHERE COALESCE(rubrique_id,id)=?",
+                "Par indicateur".equals(newValue) ? "INDICATEUR" : "CRITERE", rubricId);
+        if ("Par indicateur".equals(newValue)
+                && number(db.query("SELECT COUNT(*) count FROM indicateur WHERE critere_id=?",
+                        rubricId).get(0), "count") == 1) {
+            db.execute("UPDATE indicateur SET ponderation=? WHERE critere_id=? AND ponderation IS NULL",
+                    criterion.data().get("ponderation"), rubricId);
+        }
         main.refreshAll();
     }
 
@@ -471,8 +610,9 @@ public class GridController extends ViewSupport {
         Row selected = indicators.getSelectionModel().getSelectedItem();
         long indicator = id(selected, "Sélectionnez un indicateur.");
         Row criterion = criteria.getSelectionModel().getSelectedItem();
+        long rubricId = rowRubricId(criterion);
         if (number(db.query("SELECT COUNT(*) count FROM indicateur WHERE critere_id=?",
-                criterion.id()).get(0), "count") <= 1) {
+                rubricId).get(0), "count") <= 1) {
             throw new IllegalArgumentException("Un critère doit conserver au moins un indicateur.");
         }
         if (!confirm("Supprimer l'indicateur",
@@ -481,18 +621,20 @@ public class GridController extends ViewSupport {
             return;
         }
         transaction(() -> {
-            db.execute("DELETE FROM note WHERE cible=? AND copie_id IN "
-                    + "(SELECT id FROM copie WHERE evaluation_id=?)", "I:" + indicator, main.evaluationId());
+            db.execute("DELETE FROM note WHERE cible IN (SELECT 'I:'||c.id||':'||? "
+                            + "FROM critere c WHERE COALESCE(c.rubrique_id,c.id)=?) "
+                            + "AND copie_id IN (SELECT id FROM copie WHERE evaluation_id=?)",
+                    indicator, rubricId, main.evaluationId());
             for (Map<String, Object> series : db.query(
                     "SELECT id FROM serie_bloc WHERE indicateur_id=?", indicator)) {
                 long seriesId = number(series, "id");
                 deleteBlocksAndDependents("SELECT id FROM bloc WHERE serie_id=?", seriesId);
             }
             db.execute("DELETE FROM serie_bloc WHERE indicateur_id=?", indicator);
-            db.execute("DELETE FROM indicateur WHERE id=? AND critere_id=?", indicator, criterion.id());
+            db.execute("DELETE FROM indicateur WHERE id=? AND critere_id=?", indicator, rubricId);
             String first = db.query("SELECT texte FROM indicateur WHERE critere_id=? ORDER BY ordre,id LIMIT 1",
-                    criterion.id()).stream().findFirst().map(row -> text(row, "texte")).orElse("");
-            db.execute("UPDATE critere SET indicateur=? WHERE id=?", first, criterion.id());
+                    rubricId).stream().findFirst().map(row -> text(row, "texte")).orElse("");
+            db.execute("UPDATE critere SET indicateur=? WHERE COALESCE(rubrique_id,id)=?", first, rubricId);
         });
         main.refreshAll();
     }
@@ -549,7 +691,9 @@ public class GridController extends ViewSupport {
 
     /** Ajoute les blocs saisis, avec un bloc par ligne dans le champ de chaque niveau. */
     private void editBlocks() throws Exception {
-        long criterion = id(criteria.getSelectionModel().getSelectedItem(), "Sélectionnez un critère.");
+        Row selectedCriterion = criteria.getSelectionModel().getSelectedItem();
+        id(selectedCriterion, "Sélectionnez un critère.");
+        long criterion = rowRubricId(selectedCriterion);
         long series = id(blockSeries.getSelectionModel().getSelectedItem(), "Sélectionnez une série.");
         List<Row> selectedLevels = levels.getItems();
         if (selectedLevels.isEmpty()) {
@@ -623,26 +767,43 @@ public class GridController extends ViewSupport {
     private void removeCriterion() throws Exception {
         Row selected = criteria.getSelectionModel().getSelectedItem();
         long criterion = id(selected, "Sélectionnez un critère.");
+        long rubricId = rowRubricId(selected);
         long evaluation = main.evaluationId();
         String region = text(selected.data(), "region");
         if (!confirm("Supprimer le critère",
-                "Le critère et ses blocs, commentaires, sélections et notes associées seront supprimés. Continuer ?")) {
+                "Les notes, commentaires et sélections propres à ce critère seront supprimés. "
+                        + (criterion == rubricId
+                                ? "La grille partagée sera conservée si d'autres critères liés existent."
+                                : "La grille partagée sera conservée.")
+                        + " Continuer ?")) {
             return;
         }
 
         transaction(() -> {
             db.execute("DELETE FROM choix WHERE critere_id=?", criterion);
-            db.execute("DELETE FROM commentaire_choisi WHERE commentaire_id IN "
-                    + "(SELECT id FROM commentaire WHERE critere_id=?)", criterion);
-            db.execute("DELETE FROM commentaire WHERE critere_id=?", criterion);
-            deleteBlocksAndDependents("SELECT id FROM bloc WHERE critere_id=?", criterion);
+            db.execute("DELETE FROM commentaire_choisi WHERE critere_id=?", criterion);
             db.execute("DELETE FROM note WHERE cible=? AND copie_id IN "
                     + "(SELECT id FROM copie WHERE evaluation_id=?)", "C:" + criterion, evaluation);
-            db.execute("DELETE FROM note WHERE cible IN (SELECT 'I:'||id FROM indicateur WHERE critere_id=?) "
-                    + "AND copie_id IN (SELECT id FROM copie WHERE evaluation_id=?)", criterion, evaluation);
-            db.execute("DELETE FROM serie_bloc WHERE indicateur_id IN "
-                    + "(SELECT id FROM indicateur WHERE critere_id=?)", criterion);
-            db.execute("DELETE FROM indicateur WHERE critere_id=?", criterion);
+            db.execute("DELETE FROM note WHERE cible LIKE ? AND copie_id IN "
+                    + "(SELECT id FROM copie WHERE evaluation_id=?)", "I:" + criterion + ":%", evaluation);
+            long linkedCriteria = number(db.query(
+                    "SELECT COUNT(*) count FROM critere WHERE rubrique_id=?", rubricId).get(0), "count");
+            if (criterion == rubricId && linkedCriteria > 0) {
+                long newRoot = number(db.query("SELECT id FROM critere WHERE rubrique_id=? ORDER BY id LIMIT 1",
+                        rubricId).get(0), "id");
+                db.execute("UPDATE indicateur SET critere_id=? WHERE critere_id=?", newRoot, rubricId);
+                db.execute("UPDATE bloc SET critere_id=? WHERE critere_id=?", newRoot, rubricId);
+                db.execute("UPDATE commentaire SET critere_id=? WHERE critere_id=?", newRoot, rubricId);
+                db.execute("UPDATE critere SET rubrique_id=NULL WHERE id=?", newRoot);
+                db.execute("UPDATE critere SET rubrique_id=? WHERE rubrique_id=? AND id<>?",
+                        newRoot, rubricId, criterion);
+            } else if (linkedCriteria == 0) {
+                deleteBlocksAndDependents("SELECT id FROM bloc WHERE critere_id=?", rubricId);
+                db.execute("DELETE FROM commentaire WHERE critere_id=?", rubricId);
+                db.execute("DELETE FROM serie_bloc WHERE indicateur_id IN "
+                        + "(SELECT id FROM indicateur WHERE critere_id=?)", rubricId);
+                db.execute("DELETE FROM indicateur WHERE critere_id=?", rubricId);
+            }
             db.execute("DELETE FROM critere WHERE id=? AND evaluation_id=?", criterion, evaluation);
             if (!region.isBlank() && db.query(
                     "SELECT id FROM critere WHERE evaluation_id=? AND region=?", evaluation, region).isEmpty()) {

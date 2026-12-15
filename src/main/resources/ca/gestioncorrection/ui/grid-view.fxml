@@ -30,6 +30,7 @@
             <ListView fx:id="criteria" VBox.vgrow="ALWAYS"><placeholder><Label text="Aucun élément"/></placeholder></ListView>
             <FlowPane hgap="6" vgap="6">
                 <Button fx:id="addCriterionButton" text="Ajouter" onAction="#addCriterion"/>
+                <Button fx:id="addLinkedCriterionButton" text="Lier à un critère" onAction="#addLinkedCriterion"/>
                 <Button fx:id="modifyCriterionButton" text="Modifier" onAction="#modifyCriterion"/>
                 <Button fx:id="deleteCriterionButton" text="Supprimer" onAction="#deleteCriterion"/>
             </FlowPane>
