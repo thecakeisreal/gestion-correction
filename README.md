@@ -1,10 +1,6 @@
 # Gestion de correction
 
-<<<<<<< HEAD
 ![Version 0.0.4](https://img.shields.io/badge/version-0.0.4-blue)
-=======
-![Version 0.0.1](https://img.shields.io/badge/version-0.0.1-blue)
->>>>>>> b96dad2020c00af16afc0985e34d4ea161605ea1
 [![Tests](https://github.com/thecakeisreal/gestion-correction/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/thecakeisreal/gestion-correction/actions/workflows/tests.yml)
 [![AI Generated](https://www.aihonestybadge.com/badges/ai-generated-small.svg)](https://www.aihonestybadge.com)
 
