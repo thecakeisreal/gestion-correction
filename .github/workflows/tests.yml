@@ -21,7 +21,29 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+          cache: gradle
 
-      # Xvfb fournit un affichage virtuel aux tests JavaFX.
+      # Xvfb fournit un affichage virtuel aux tests JavaFX. Les erreurs 429 de Maven Central sont réessayées.
       - name: Exécuter les tests
-        run: xvfb-run -a bash ./gradlew test uiTest --no-daemon
+        shell: bash
+        run: |
+          set -o pipefail
+          for attempt in 1 2 3; do
+            log_file="$(mktemp)"
+            if xvfb-run -a bash ./gradlew test uiTest --no-daemon 2>&1 | tee "$log_file"; then
+              rm -f "$log_file"
+              exit 0
+            else
+              status=${PIPESTATUS[0]}
+            fi
+
+            if [[ "$attempt" -lt 3 ]] && grep -Eq 'Received status code 429|Too Many Requests' "$log_file"; then
+              delay=$((attempt * 15))
+              echo "Maven Central rate limited the build; retrying in ${delay}s (attempt $((attempt + 1))/3)."
+              rm -f "$log_file"
+              sleep "$delay"
+            else
+              rm -f "$log_file"
+              exit "$status"
+            fi
+          done
