@@ -16,6 +16,7 @@ import javafx.scene.layout.Priority;
 import javafx.scene.layout.VBox;
 import javafx.stage.FileChooser;
 import javafx.stage.Stage;
+import javafx.stage.Window;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -24,15 +25,25 @@ import java.util.Optional;
 
 /** Dialogue de sélection d'une grille, de configuration des niveaux et d'importation. */
 final class GridImportDialog {
+    /** Fenêtre propriétaire du dialogue. */
     private final Stage owner;
+    /** Service chargé de lire le document choisi. */
     private final GridDocxImporter importer;
 
+    /**
+     * Configure le dialogue d'importation.
+     * @param owner fenêtre propriétaire
+     * @param importer analyseur du document de grille
+     */
     GridImportDialog(Stage owner, GridDocxImporter importer) {
         this.owner = owner;
         this.importer = importer;
     }
 
-    /** Affiche le formulaire et retourne la grille configurée si l'utilisateur confirme. */
+    /**
+     * Affiche le formulaire et retourne la grille configurée si l'utilisateur confirme.
+     * @return grille configurée, ou résultat vide si le dialogue est annulé
+     */
     Optional<GridDocxImporter.Grid> showAndWait() {
         Dialog<GridDocxImporter.Grid> dialog = new Dialog<>();
         UiStyles.apply(dialog.getDialogPane());
@@ -101,7 +112,7 @@ final class GridImportDialog {
         };
         validateForm.run();
         reverseOrder.selectedProperty().addListener((observable, oldValue, newValue) -> validateForm.run());
-        browseButton.setOnAction(event -> chooseGrid(fileLabel, levelsGrid, levelFields,
+        browseButton.setOnAction(event -> chooseGrid(dialog, fileLabel, levelsGrid, levelFields,
                 levelsScroll, reverseOrder, selectedGrid, validateForm));
 
         dialog.setResultConverter(button -> {
@@ -115,14 +126,26 @@ final class GridImportDialog {
         return dialog.showAndWait();
     }
 
-    private void chooseGrid(Label fileLabel, GridPane levelsGrid, List<LevelFields> levelFields,
+    /**
+     * Rattache le sélecteur et les erreurs à la fenêtre modale courante pour les garder au premier plan.
+     * @param dialog dialogue parent du sélecteur
+     * @param fileLabel libellé affichant le fichier choisi
+     * @param levelsGrid grille contenant les champs des niveaux
+     * @param levelFields champs des intervalles des niveaux
+     * @param levelsScroll zone défilante contenant les niveaux
+     * @param reverseOrder indique si l'ordre des niveaux doit être inversé
+     * @param selectedGrid emplacement recevant la grille choisie
+     * @param validateForm action de validation à relancer après le choix du fichier
+     */
+    private void chooseGrid(Dialog<?> dialog, Label fileLabel, GridPane levelsGrid, List<LevelFields> levelFields,
                             ScrollPane levelsScroll, CheckBox reverseOrder,
                             GridDocxImporter.Grid[] selectedGrid, Runnable validateForm) {
+        Window dialogWindow = dialog.getDialogPane().getScene().getWindow();
         FileChooser chooser = new FileChooser();
         chooser.setTitle("Sélectionner la grille à importer");
         chooser.getExtensionFilters().add(
                 new FileChooser.ExtensionFilter("Document Word (*.docx)", "*.docx"));
-        File selected = chooser.showOpenDialog(owner);
+        File selected = chooser.showOpenDialog(dialogWindow);
         if (selected == null) return;
 
         selectedGrid[0] = null;
@@ -169,16 +192,21 @@ final class GridImportDialog {
             reverseOrder.setDisable(true);
             exception.printStackTrace();
             Alert alert = new Alert(Alert.AlertType.ERROR);
-            UiStyles.apply(alert.getDialogPane());
-            alert.initOwner(owner);
+            alert.initOwner(dialogWindow);
             alert.setTitle("Importation impossible");
             alert.setHeaderText("Le document sélectionné n'a pas pu être chargé comme grille.");
             alert.setContentText(exception.getMessage() == null ? exception.toString() : exception.getMessage());
+            UiStyles.apply(alert);
             alert.showAndWait();
         }
         validateForm.run();
     }
 
+    /**
+     * Vérifie que les intervalles sont finis, ordonnés et sans chevauchement.
+     * @param fields champs des niveaux à vérifier
+     * @return {@code true} si tous les intervalles sont valides et si la liste n'est pas vide
+     */
     private static boolean validIntervals(List<LevelFields> fields) {
         if (fields.isEmpty()) return false;
         List<double[]> intervals = new ArrayList<>();
@@ -194,6 +222,11 @@ final class GridImportDialog {
         return true;
     }
 
+    /**
+     * Convertit une borne décimale finie.
+     * @param value texte de la borne, avec point ou virgule décimale
+     * @return borne convertie, ou {@code null} si elle est invalide
+     */
     private static Double parseInterval(String value) {
         try {
             double interval = Double.parseDouble(value.trim().replace(',', '.'));
@@ -203,9 +236,20 @@ final class GridImportDialog {
         }
     }
 
+    /**
+     * Formate une borne sans zéros décimaux superflus.
+     * @param value borne à formater
+     * @return représentation décimale de la borne
+     */
     private static String formatInterval(double value) {
         return java.math.BigDecimal.valueOf(value).stripTrailingZeros().toPlainString();
     }
 
+    /**
+     * Associe un niveau aux champs de son intervalle.
+     * @param name nom du niveau
+     * @param minimum champ de la borne minimale
+     * @param maximum champ de la borne maximale
+     */
     private record LevelFields(String name, TextField minimum, TextField maximum) {}
 }

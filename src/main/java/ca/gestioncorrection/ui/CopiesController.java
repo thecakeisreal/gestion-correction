@@ -5,18 +5,30 @@ import ca.gestioncorrection.service.CopyFileService;
 import ca.gestioncorrection.service.DocxExporter;
 import javafx.beans.binding.Bindings;
 import javafx.beans.binding.BooleanBinding;
+import javafx.beans.property.ObjectProperty;
+import javafx.beans.property.SimpleObjectProperty;
+import javafx.collections.FXCollections;
+import javafx.collections.ObservableList;
 import javafx.fxml.FXML;
+import javafx.scene.control.ButtonType;
+import javafx.scene.control.ButtonBar;
 import javafx.scene.control.Button;
+import javafx.scene.control.ComboBox;
 import javafx.scene.control.ChoiceDialog;
+import javafx.scene.control.Dialog;
 import javafx.scene.control.Label;
-import javafx.scene.control.ListView;
+import javafx.scene.control.Menu;
 import javafx.scene.control.MenuItem;
+import javafx.scene.control.TextField;
+import javafx.scene.layout.GridPane;
+import javafx.scene.layout.VBox;
 import javafx.stage.Stage;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 
@@ -26,21 +38,78 @@ import java.util.Set;
  * @author AI
  */
 public class CopiesController extends ViewSupport {
-    @FXML private ListView<Row> copies;
+    /** Types d'identité persistés pour une copie et affichés dans son formulaire d'association. */
+    private enum AssociationType {
+        /** Copie associée à une personne. */
+        PERSONNE("Personne", "PERSONNE"),
+        /** Copie associée à une équipe. */
+        EQUIPE("Équipe", "EQUIPE");
+
+        /** Libellé affiché dans le formulaire. */
+        private final String label;
+        /** Valeur enregistrée en base. */
+        private final String databaseValue;
+
+        /**
+         * Associe un libellé à la valeur persistée du type.
+         * @param label libellé affiché
+         * @param databaseValue valeur enregistrée en base
+         */
+        AssociationType(String label, String databaseValue) {
+            this.label = label;
+            this.databaseValue = databaseValue;
+        }
+
+        @Override
+        public String toString() {
+            return label;
+        }
+    }
+
+    /**
+     * Valeurs de nom retournées par le formulaire personne/équipe.
+     * @param type type d'association choisi
+     * @param name nom de famille ou nom d'équipe
+     * @param firstName prénom de la personne, si applicable
+     * @param studentNumber numéro de l'élève, si applicable
+     */
+    private record CopyAssociation(AssociationType type, String name, String firstName, String studentNumber) {}
+
+    /** Copies affichées pour l'évaluation courante. */
+    private final ObservableList<Row> copies = FXCollections.observableArrayList();
+    /** Copie sélectionnée, partagée avec les autres vues. */
+    private final ObjectProperty<Row> selectedCopy = new SimpleObjectProperty<>();
+    /** Commande d'importation des dossiers de copies. */
     @FXML private Button scanButton;
+    /** Commande d'ajout de copies à partir d'une liste d'élèves. */
+    @FXML private Button addStudentsButton;
+    /** Menu des opérations sur les copies. */
+    @FXML private Menu copyCommands;
+    /** Commande de création d'une copie vide. */
     @FXML private MenuItem addCopyButton;
-    @FXML private MenuItem editStudentButton;
+    /** Commande de menu d'ajout de copies à partir d'une liste d'élèves. */
+    @FXML private MenuItem addStudentsMenuItem;
+    /** Commande de modification de l'association d'une copie. */
+    @FXML private MenuItem editAssociationButton;
+    /** Commande de suppression de la copie sélectionnée. */
     @FXML private MenuItem deleteCopyButton;
+    /** Commande de suppression de toutes les copies. */
     @FXML private MenuItem deleteAllCopiesButton;
+    /** Commande d'anonymisation de la copie sélectionnée. */
     @FXML private MenuItem anonymiseButton;
+    /** Commande de désanonymisation de la copie sélectionnée. */
     @FXML private MenuItem deanonymiseButton;
+    /** Commande d'anonymisation de toutes les copies. */
     @FXML private MenuItem anonymiseAllButton;
+    /** Commande de désanonymisation de toutes les copies. */
     @FXML private MenuItem deanonymiseAllButton;
+    /** Commande d'aplatissement des dossiers de copies. */
     @FXML private MenuItem flattenButton;
+    /** Commande d'exportation de la copie sélectionnée. */
     @FXML private MenuItem exportCopyButton;
+    /** Commande d'exportation de toutes les copies. */
     @FXML private MenuItem exportAllButton;
-    @FXML private Label sourceHint;
-    @FXML private Label exportHint;
+    /** Service des opérations sur les dossiers de copies. */
     private CopyFileService files;
 
     /** Crée le contrôleur instancié par le chargeur FXML. */
@@ -51,35 +120,38 @@ public class CopiesController extends ViewSupport {
     void configure(MainController main, Database db, Stage stage) {
         super.configure(main, db, stage);
         files = new CopyFileService(db);
-        wrapRows(copies, row -> false, row -> false,
-                row -> number(row.data(), "plagiat") == 0 && number(row.data(), "corrected") != 0);
+        String sourceHelp = "Une copie vide peut être ajoutée sans dossier configuré. "
+                + "Le dossier sert à importer ou gérer les fichiers de copies.";
+        UiStyles.tooltip(addStudentsButton, sourceHelp);
+        UiStyles.tooltip(scanButton, sourceHelp);
         BooleanBinding noEvaluation = main.evaluationProperty().isNull();
         BooleanBinding noSource = Bindings.createBooleanBinding(
                 () -> main.currentEvaluation() == null || text(main.currentEvaluation().data(), "copies").isBlank(),
                 main.evaluationProperty());
-        BooleanBinding noCopy = copies.getSelectionModel().selectedItemProperty().isNull();
-        BooleanBinding noCopies = Bindings.isEmpty(copies.getItems());
+        BooleanBinding noCopy = selectedCopy.isNull();
+        BooleanBinding noCopies = Bindings.isEmpty(copies);
         BooleanBinding selectedAnonymous = Bindings.createBooleanBinding(
                 () -> selectedCopy() != null && number(selectedCopy().data(), "anonyme") != 0,
-                copies.getSelectionModel().selectedItemProperty());
+                selectedCopy);
         BooleanBinding noIdentifiedCopies = Bindings.createBooleanBinding(
-                () -> copies.getItems().stream().noneMatch(row -> number(row.data(), "anonyme") == 0),
-                copies.getItems());
+                () -> copies.stream().noneMatch(row -> number(row.data(), "anonyme") == 0),
+                copies);
         BooleanBinding noAnonymousCopies = Bindings.createBooleanBinding(
-                () -> copies.getItems().stream().noneMatch(row -> number(row.data(), "anonyme") != 0),
-                copies.getItems());
+                () -> copies.stream().noneMatch(row -> number(row.data(), "anonyme") != 0),
+                copies);
         BooleanBinding noExportPath = Bindings.createBooleanBinding(
                 () -> main.currentEvaluation() == null
                         || text(main.currentEvaluation().data(), "exports").isBlank(),
                 main.evaluationProperty());
         BooleanBinding invalidCopyName = Bindings.createBooleanBinding(
-                () -> !hasValidExportName(selectedCopy()), copies.getSelectionModel().selectedItemProperty());
+                () -> !hasValidExportName(selectedCopy()), selectedCopy);
         BooleanBinding invalidBatch = Bindings.createBooleanBinding(
-                () -> !hasDistinctExportNames(), copies.getItems());
-        copies.disableProperty().bind(noEvaluation);
+                () -> !hasDistinctExportNames(), copies);
         scanButton.disableProperty().bind(noSource);
         addCopyButton.disableProperty().bind(noEvaluation);
-        editStudentButton.disableProperty().bind(noEvaluation.or(noCopy).or(selectedAnonymous));
+        addStudentsButton.disableProperty().bind(noEvaluation);
+        addStudentsMenuItem.disableProperty().bind(noEvaluation);
+        editAssociationButton.disableProperty().bind(noEvaluation.or(noCopy).or(selectedAnonymous));
         deleteCopyButton.disableProperty().bind(noEvaluation.or(noCopy));
         deleteAllCopiesButton.disableProperty().bind(noEvaluation.or(noCopies));
         anonymiseButton.disableProperty().bind(noSource.or(noCopy).or(selectedAnonymous));
@@ -89,37 +161,58 @@ public class CopiesController extends ViewSupport {
         flattenButton.disableProperty().bind(noSource.or(noCopies));
         exportCopyButton.disableProperty().bind(noExportPath.or(invalidCopyName));
         exportAllButton.disableProperty().bind(noExportPath.or(invalidBatch));
-        exportHint.visibleProperty().bind(exportCopyButton.disableProperty().or(exportAllButton.disableProperty()));
-        exportHint.managedProperty().bind(exportHint.visibleProperty());
-        sourceHint.visibleProperty().bind(noSource);
-        sourceHint.managedProperty().bind(sourceHint.visibleProperty());
-        copies.getSelectionModel().selectedItemProperty().addListener((observable, oldValue, newValue) -> {
+        selectedCopy.addListener((observable, oldValue, newValue) -> {
             if (!main.isLoading()) safe(main::copyChanged);
         });
     }
 
-    /** Retourne la copie sélectionnée, ou {@code null}. */
+    /**
+     * Place les commandes de copies au début du menu fourni, devant les commandes qu'il contient déjà.
+     * @param menu menu dans lequel insérer les commandes de copies
+     */
+    void addMenuItemsTo(Menu menu) {
+        List<MenuItem> items = List.copyOf(copyCommands.getItems());
+        copyCommands.getItems().clear();
+        menu.getItems().addAll(0, items);
+    }
+
+    /**
+     * Retourne la copie sélectionnée, ou {@code null}.
+     * @return copie sélectionnée, ou {@code null}
+     */
     Row selectedCopy() {
-        return copies.getSelectionModel().getSelectedItem();
+        return selectedCopy.get();
     }
 
-    /** Retourne un instantané des copies affichées. */
+    /**
+     * Retourne un instantané des copies affichées.
+     * @return instantané des copies affichées
+     */
     List<Row> copies() {
-        return List.copyOf(copies.getItems());
+        return List.copyOf(copies);
     }
 
-    /** Répercute dans la liste la copie choisie depuis l'onglet de correction. */
+    /**
+     * Répercute la copie choisie dans le tableau ou l'onglet de correction.
+     * @param copy copie à sélectionner, ou {@code null} pour vider la sélection
+     */
     void selectCopy(Row copy) {
-        copies.getSelectionModel().select(copy);
+        selectedCopy.set(copy == null ? null : copies.stream()
+                .filter(row -> row.id() == copy.id()).findFirst().orElse(null));
     }
 
-    /** Recharge les copies et leurs états d'anonymisation pour l'évaluation courante. */
+    /**
+     * Recharge les copies et leurs états d'anonymisation pour l'évaluation courante.
+     * @throws Exception si le chargement des données échoue
+     */
     void refreshList() throws Exception {
         if (main.currentEvaluation() == null) {
-            copies.getItems().clear();
+            copies.clear();
+            selectedCopy.set(null);
             return;
         }
-        setRows(copies, rows("SELECT cp.*, CASE WHEN EXISTS (SELECT 1 FROM critere c "
+        Row selected = selectedCopy();
+        copies.setAll(rows("SELECT cp.*, CASE WHEN EXISTS (SELECT 1 FROM critere c "
                         + "WHERE c.evaluation_id=cp.evaluation_id) AND NOT EXISTS "
                         + "(SELECT 1 FROM critere c WHERE c.evaluation_id=cp.evaluation_id "
                         + "AND (EXISTS (SELECT 1 FROM serie_bloc sb JOIN indicateur i "
@@ -134,18 +227,33 @@ public class CopiesController extends ViewSupport {
                         + "THEN 1 ELSE 0 END corrected "
                         + "FROM copie cp WHERE cp.evaluation_id=? ORDER BY "
                         + "CASE WHEN cp.anonyme=1 THEN cp.dossier ELSE cp.nom END,"
-                        + "CASE WHEN cp.anonyme=1 THEN cp.dossier ELSE cp.prenom END,cp.dossier", row ->
-                text(row, "dossier")
-                        + (number(row, "anonyme") == 1 ? " — anonyme"
-                                : text(row, "nom").isBlank() ? ""
-                                        : " — " + text(row, "nom") + ", " + text(row, "prenom")
-                                                + (text(row, "da").isBlank()
-                                                        ? "" : " (" + text(row, "da") + ")"))
-                        + (number(row, "plagiat") != 0 ? "\nPlagiat"
-                        : number(row, "corrected") == 1 ? "\n✓ Corrigée" : "\nÀ corriger"), main.evaluationId()));
+                        + "CASE WHEN cp.anonyme=1 THEN cp.dossier ELSE cp.prenom END,cp.dossier",
+                CopiesController::copyLabel, main.evaluationId()));
+        selectCopy(selected);
     }
 
-    /** Résout et valide le dossier de copies configuré pour l'évaluation. */
+    /**
+     * Construit le libellé utilisé dans les autres sélecteurs de copies.
+     * @param row données de la copie et de son état
+     * @return libellé de la copie, de son identité et de son état
+     */
+    private static String copyLabel(Map<String, Object> row) {
+        String identity = number(row, "anonyme") == 1 ? " — anonyme"
+                : text(row, "nom").isBlank() ? ""
+                : " — " + ("EQUIPE".equals(text(row, "association_type"))
+                        ? "Équipe : " + text(row, "nom")
+                        : text(row, "nom") + ", " + text(row, "prenom")
+                                + (text(row, "da").isBlank() ? "" : " (" + text(row, "da") + ")"));
+        return text(row, "dossier") + identity
+                + (number(row, "plagiat") != 0 ? "\nPlagiat"
+                : number(row, "corrected") == 1 ? "\n✓ Corrigée" : "\nÀ corriger");
+    }
+
+    /**
+     * Résout et valide le dossier de copies configuré pour l'évaluation.
+     * @return chemin du dossier de copies validé
+     * @throws Exception si le dossier configuré est invalide ou inaccessible
+     */
     private Path source() throws Exception {
         return CopyFileService.directory(text(main.currentEvaluation().data(), "copies"));
     }
@@ -154,8 +262,10 @@ public class CopiesController extends ViewSupport {
     @FXML private void scan() { safe(this::importCopies); }
     /** Ajoute une copie vide, avec dossier physique seulement si une racine est configurée. */
     @FXML private void addCopy() { safe(this::createEmptyCopy); }
+    /** Ouvre la saisie répétée des élèves. */
+    @FXML private void addStudents() { safe(this::showStudentEntry); }
     /** Ouvre l'association du nom et du prénom de la copie sélectionnée. */
-    @FXML private void editStudent() { safe(this::associateStudent); }
+    @FXML private void editAssociation() { safe(this::associateCopy); }
     /** Supprime l'entrée de la copie sélectionnée en conservant son dossier sur disque. */
     @FXML private void deleteCopy() { safe(this::removeSelectedCopy); }
     /** Supprime toutes les entrées de copies en conservant leurs dossiers sur disque. */
@@ -175,7 +285,10 @@ public class CopiesController extends ViewSupport {
     /** Exporte les grilles de toutes les copies après confirmation. */
     @FXML private void exportAll() { safe(this::exportAllCopies); }
 
-    /** Choisit le format des noms, importe les dossiers et invite à vérifier les associations proposées. */
+    /**
+     * Choisit le format des noms, importe les dossiers et invite à vérifier les associations proposées.
+     * @throws Exception si l'importation des dossiers ou le rechargement des copies échoue
+     */
     private void importCopies() throws Exception {
         long evaluation = main.evaluationId();
         Path root = source();
@@ -187,6 +300,7 @@ public class CopiesController extends ViewSupport {
         ChoiceDialog<CopyFileService.StudentNameFormat> dialog =
                 new ChoiceDialog<>(formats.get(0), formats);
         UiStyles.apply(dialog.getDialogPane());
+        UiStyles.limitWidth(dialog.getDialogPane());
         dialog.initOwner(stage);
         dialog.setTitle("Format des noms des copies");
         dialog.setHeaderText("Les dossiers non conformes seront importés sans association. "
@@ -199,25 +313,138 @@ public class CopiesController extends ViewSupport {
         info("Dossiers importés. Vérifiez ou complétez les associations nom/prénom/DA avant l'export.");
     }
 
-    /** Enregistre le nom, le prénom et le numéro de DA associés à la copie sélectionnée. */
-    private void associateStudent() throws Exception {
+    /**
+     * Enregistre l'association de la copie sélectionnée à une personne ou à une équipe.
+     * @throws Exception si la modification ou le rechargement des données échoue
+     */
+    private void associateCopy() throws Exception {
         Row copy = selectedCopy();
         id(copy, "Sélectionnez une copie.");
         if (number(copy.data(), "anonyme") != 0) {
             throw new IllegalStateException("Désanonymisez la copie avant de consulter son association.");
         }
-        Optional<List<String>> fields = form("Associer l'étudiant",
-                new String[]{"Nom", "Prénom", "Numéro de DA (facultatif)"},
-                values -> notBlank(values.get(0)) && notBlank(values.get(1)),
-                "Le nom et le prénom sont obligatoires; le numéro de DA est facultatif.",
-                text(copy.data(), "nom"), text(copy.data(), "prenom"), text(copy.data(), "da"));
-        if (fields.isEmpty()) return;
-        db.execute("UPDATE copie SET nom=?,prenom=?,da=? WHERE id=?", required(fields.get().get(0), "Le nom"),
-                required(fields.get().get(1), "Le prénom"), fields.get().get(2).trim(), copy.id());
+        AssociationType initialType = "EQUIPE".equals(text(copy.data(), "association_type"))
+                ? AssociationType.EQUIPE : AssociationType.PERSONNE;
+        Optional<CopyAssociation> selection = associationForm("Associer la copie",
+                "Choisissez une personne ou une équipe.", initialType,
+                text(copy.data(), "nom"), text(copy.data(), "prenom"), text(copy.data(), "da"), false);
+        if (selection.isEmpty()) return;
+        CopyAssociation association = selection.get();
+        boolean team = association.type() == AssociationType.EQUIPE;
+        db.execute("UPDATE copie SET association_type=?,nom=?,prenom=?,da=? WHERE id=?",
+                association.type().databaseValue, association.name(), team ? "" : association.firstName(),
+                team ? "" : association.studentNumber(), copy.id());
         main.refreshAll();
     }
 
-    /** Vérifie qu'une copie possède un nom de fichier accepté par l'exporteur. */
+    /**
+     * Affiche un formulaire commun aux associations existantes et aux nouvelles copies vides.
+     * @param title titre du formulaire
+     * @param header en-tête du formulaire
+     * @param initialType type d'association initial
+     * @param initialName nom initial de la personne ou de l'équipe
+     * @param initialFirstName prénom initial
+     * @param initialStudentNumber numéro d'élève initial
+     * @param validateFolderName indique si le nom doit aussi être valide comme nom de dossier
+     * @return association confirmée, ou résultat vide si le formulaire est annulé
+     */
+    private Optional<CopyAssociation> associationForm(String title, String header, AssociationType initialType,
+                                                       String initialName, String initialFirstName,
+                                                       String initialStudentNumber, boolean validateFolderName) {
+        Dialog<CopyAssociation> dialog = new Dialog<>();
+        UiStyles.apply(dialog.getDialogPane());
+        dialog.initOwner(stage);
+        dialog.setTitle(title);
+        dialog.setHeaderText(header);
+        dialog.getDialogPane().getButtonTypes().addAll(ButtonType.OK, ButtonType.CANCEL);
+
+        ComboBox<AssociationType> associationType = new ComboBox<>();
+        associationType.getItems().setAll(AssociationType.values());
+        associationType.setValue(initialType);
+        associationType.setId("associationType");
+        TextField name = new TextField(initialName);
+        name.setId("associationName");
+        TextField firstName = new TextField(initialFirstName);
+        firstName.setId("associationFirstName");
+        TextField studentNumber = new TextField(initialStudentNumber);
+        studentNumber.setId("associationStudentNumber");
+        Label nameLabel = new Label();
+        Label firstNameLabel = new Label("Prénom");
+        Label studentNumberLabel = new Label("Numéro de DA (facultatif)");
+        Label typeLabel = new Label("Type");
+        typeLabel.setLabelFor(associationType);
+        nameLabel.setLabelFor(name);
+        firstNameLabel.setLabelFor(firstName);
+        studentNumberLabel.setLabelFor(studentNumber);
+        UiStyles.tooltip(associationType, "Une équipe est enregistrée avec un seul nom; le prénom et le numéro de DA "
+                + "s'appliquent seulement aux personnes.");
+
+        GridPane fields = new GridPane();
+        fields.setHgap(10);
+        fields.setVgap(8);
+        fields.add(typeLabel, 0, 0);
+        fields.add(associationType, 1, 0);
+        fields.add(nameLabel, 0, 1);
+        fields.add(name, 1, 1);
+        fields.add(firstNameLabel, 0, 2);
+        fields.add(firstName, 1, 2);
+        fields.add(studentNumberLabel, 0, 3);
+        fields.add(studentNumber, 1, 3);
+        dialog.getDialogPane().setContent(new VBox(8, fields));
+
+        Runnable updateFields = () -> {
+            boolean team = associationType.getValue() == AssociationType.EQUIPE;
+            nameLabel.setText(team ? "Nom de l'équipe" : "Nom");
+            firstNameLabel.setVisible(!team);
+            firstNameLabel.setManaged(!team);
+            firstName.setVisible(!team);
+            firstName.setManaged(!team);
+            studentNumberLabel.setVisible(!team);
+            studentNumberLabel.setManaged(!team);
+            studentNumber.setVisible(!team);
+            studentNumber.setManaged(!team);
+        };
+        updateFields.run();
+        associationType.valueProperty().addListener((observable, oldValue, newValue) -> updateFields.run());
+        dialog.getDialogPane().lookupButton(ButtonType.OK).disableProperty().bind(Bindings.createBooleanBinding(
+                () -> !validAssociation(associationType.getValue(), name.getText(), firstName.getText(),
+                        validateFolderName),
+                associationType.valueProperty(), name.textProperty(), firstName.textProperty()));
+        dialog.setResultConverter(button -> button == ButtonType.OK
+                ? new CopyAssociation(associationType.getValue(), name.getText().trim(),
+                        firstName.getText().trim(), studentNumber.getText().trim())
+                : null);
+        return dialog.showAndWait();
+    }
+
+    /**
+     * Valide le nom selon le type d'association sélectionné.
+     * @param type type d'association
+     * @param name nom de famille ou nom d'équipe
+     * @param firstName prénom de la personne associée
+     * @param validateFolderName indique si le nom doit aussi être valide comme nom de dossier
+     * @return {@code true} si les noms sont valides pour ce type d'association
+     */
+    private static boolean validAssociation(AssociationType type, String name, String firstName,
+                                            boolean validateFolderName) {
+        boolean validNames = type == AssociationType.EQUIPE
+                ? name != null && !name.isBlank()
+                : name != null && !name.isBlank() && firstName != null && !firstName.isBlank();
+        if (!validNames || !validateFolderName) return validNames;
+        try {
+            if (type == AssociationType.EQUIPE) DocxExporter.filename(name.trim());
+            else DocxExporter.filename(name.trim(), firstName.trim());
+            return true;
+        } catch (IllegalArgumentException exception) {
+            return false;
+        }
+    }
+
+    /**
+     * Vérifie qu'une copie possède un nom de fichier accepté par l'exporteur.
+     * @param copy copie dont le nom doit être vérifié
+     * @return {@code true} si le nom d'export est valide
+     */
     private boolean hasValidExportName(Row copy) {
         if (copy == null) return false;
         try {
@@ -228,33 +455,43 @@ public class CopiesController extends ViewSupport {
         }
     }
 
-    /** Vérifie que le lot n'est pas vide et ne contient aucun nom de fichier invalide ou dupliqué. */
+    /**
+     * Vérifie que le lot n'est pas vide et ne contient aucun nom de fichier invalide ou dupliqué.
+     * @return {@code true} si le lot n'est pas vide et si tous les noms sont valides et distincts
+     */
     private boolean hasDistinctExportNames() {
-        if (copies.getItems().isEmpty()) return false;
+        if (copies.isEmpty()) return false;
         Set<String> names = new HashSet<>();
-        for (Row copy : copies.getItems()) {
+        for (Row copy : copies) {
             if (!hasValidExportName(copy)) return false;
             if (!names.add(DocxExporter.filename(copy.data()))) return false;
         }
         return true;
     }
 
-    /** Exporte un document pour la copie courante et affiche son chemin. */
+    /**
+     * Exporte un document pour la copie courante et affiche son chemin.
+     * @throws Exception si l'exportation du document échoue
+     */
     private void exportSelectedCopy() throws Exception {
         main.evaluationId();
         Row copy = selectedCopy();
         id(copy, "Sélectionnez une copie.");
         Path result = new DocxExporter(db).export(main.currentEvaluation().data(), copy.data());
-        info("Grille exportée :\n" + result);
+        infoExport("Grille exportée", result.getParent(), result.getFileName());
     }
 
-    /** Exporte le lot et indique le nombre de documents créés si une erreur l'interrompt. */
+    /**
+     * Exporte le lot et indique le nombre de documents créés si une erreur l'interrompt.
+     * @throws Exception si l'exportation du lot échoue
+     */
     private void exportAllCopies() throws Exception {
         main.evaluationId();
         List<Row> allCopies = copies();
         if (allCopies.isEmpty()) throw new IllegalArgumentException("Aucune copie à exporter.");
         if (!confirm("Exporter les grilles",
                 allCopies.size() + " grille(s) seront créées; les fichiers existants seront remplacés. Continuer ?")) return;
+        Path exportDirectory = CopyFileService.directory(text(main.currentEvaluation().data(), "exports"));
         int completed = 0;
         try {
             for (Row copy : allCopies) {
@@ -265,23 +502,35 @@ public class CopiesController extends ViewSupport {
             throw new Exception(completed + " grille(s) exportées avant l'erreur : "
                     + exception.getMessage(), exception);
         }
-        info(completed + " grille(s) exportées.");
+        infoExport(completed + " grille(s) exportées.", exportDirectory, null);
     }
 
+    /**
+     * Crée une copie vide associée à une personne ou une équipe.
+     * @throws Exception si la création ou le rechargement de la copie échoue
+     */
     private void createEmptyCopy() throws Exception {
         long evaluation = main.evaluationId();
-        Optional<List<String>> fields = form("Ajouter une copie vide",
-                new String[]{"Nom", "Prénom"}, CopiesController::validStudentName,
-                "Le nom et le prénom sont requis et doivent être valides pour un dossier Windows.", "", "");
-        if (fields.isEmpty()) return;
-        List<String> values = fields.get();
+        Optional<CopyAssociation> selection = associationForm("Ajouter une copie vide",
+                "Choisissez une personne ou une équipe.", AssociationType.PERSONNE,
+                "", "", "", true);
+        if (selection.isEmpty()) return;
+        CopyAssociation association = selection.get();
         String copiesPath = text(main.currentEvaluation().data(), "copies");
-        String nom = required(values.get(0), "Le nom");
-        String prenom = required(values.get(1), "Le prénom");
-        if (copiesPath.isBlank()) {
-            files.createEmptyCopyWithoutFolder(evaluation, nom, prenom);
+        if (association.type() == AssociationType.EQUIPE) {
+            if (copiesPath.isBlank()) {
+                files.createEmptyTeamCopyWithoutFolder(evaluation, association.name());
+            } else {
+                files.createEmptyTeamCopy(evaluation, source(), association.name());
+            }
         } else {
-            files.createEmptyCopy(evaluation, source(), nom, prenom);
+            if (copiesPath.isBlank()) {
+                files.createEmptyCopyWithoutFolder(evaluation, association.name(), association.firstName(),
+                        association.studentNumber());
+            } else {
+                files.createEmptyCopy(evaluation, source(), association.name(), association.firstName(),
+                        association.studentNumber());
+            }
         }
         main.refreshAll();
         info(copiesPath.isBlank()
@@ -289,6 +538,72 @@ public class CopiesController extends ViewSupport {
                 : "Copie ajoutée avec un dossier vide.");
     }
 
+    /** Permet d'enregistrer plusieurs élèves sans refermer le formulaire. */
+    private void showStudentEntry() {
+        long evaluation = main.evaluationId();
+        Dialog<Void> dialog = new Dialog<>();
+        UiStyles.apply(dialog.getDialogPane());
+        dialog.initOwner(stage);
+        dialog.setTitle("Ajouter des élèves en série");
+        dialog.setHeaderText("Chaque ajout est enregistré immédiatement.");
+        ButtonType add = new ButtonType("Ajouter", ButtonBar.ButtonData.OTHER);
+        dialog.getDialogPane().getButtonTypes().addAll(add, ButtonType.CLOSE);
+
+        TextField name = new TextField();
+        name.setId("batchStudentName");
+        TextField firstName = new TextField();
+        firstName.setId("batchStudentFirstName");
+        TextField studentNumber = new TextField();
+        studentNumber.setId("batchStudentNumber");
+        GridPane fields = new GridPane();
+        fields.setHgap(10);
+        fields.setVgap(8);
+        Label nameLabel = new Label("Nom");
+        Label firstNameLabel = new Label("Prénom");
+        Label studentNumberLabel = new Label("Numéro de DA (facultatif)");
+        nameLabel.setLabelFor(name);
+        firstNameLabel.setLabelFor(firstName);
+        studentNumberLabel.setLabelFor(studentNumber);
+        fields.addRow(0, nameLabel, name);
+        fields.addRow(1, firstNameLabel, firstName);
+        fields.addRow(2, studentNumberLabel, studentNumber);
+        Label result = new Label();
+        result.setId("batchStudentResult");
+        result.setWrapText(true);
+        dialog.getDialogPane().setContent(new VBox(8, fields, result));
+        Button addButton = (Button) dialog.getDialogPane().lookupButton(add);
+        addButton.setId("batchAddButton");
+        addButton.disableProperty().bind(Bindings.createBooleanBinding(
+                () -> !validAssociation(AssociationType.PERSONNE, name.getText(), firstName.getText(), true),
+                name.textProperty(), firstName.textProperty()));
+        addButton.addEventFilter(javafx.event.ActionEvent.ACTION, event -> {
+            event.consume();
+            result.setText("");
+            safe(() -> {
+                String copiesPath = text(main.currentEvaluation().data(), "copies");
+                if (copiesPath.isBlank()) {
+                    files.createEmptyCopyWithoutFolder(evaluation, name.getText(), firstName.getText(),
+                            studentNumber.getText());
+                } else {
+                    files.createEmptyCopy(evaluation, source(), name.getText(), firstName.getText(),
+                            studentNumber.getText());
+                }
+                result.setText("Élève ajouté : " + name.getText().trim() + ", " + firstName.getText().trim());
+                name.clear();
+                firstName.clear();
+                studentNumber.clear();
+                main.refreshAll();
+                name.requestFocus();
+            });
+        });
+        dialog.showAndWait();
+    }
+
+    /**
+     * Vérifie les champs de nom et prénom pour l'exportation.
+     * @param values champs de nom et prénom
+     * @return {@code true} si les deux noms forment un nom d'export valide
+     */
     private static boolean validStudentName(List<String> values) {
         if (values.size() < 2 || !notBlank(values.get(0)) || !notBlank(values.get(1))) return false;
         try {
@@ -299,6 +614,10 @@ public class CopiesController extends ViewSupport {
         }
     }
 
+    /**
+     * Supprime après confirmation la copie sélectionnée sans supprimer son dossier.
+     * @throws Exception si la suppression ou le rechargement des données échoue
+     */
     private void removeSelectedCopy() throws Exception {
         Row copy = selectedCopy();
         id(copy, "Sélectionnez une copie.");
@@ -310,6 +629,10 @@ public class CopiesController extends ViewSupport {
         info("Copie supprimée de l'évaluation; son dossier a été conservé.");
     }
 
+    /**
+     * Supprime après confirmation toutes les copies sans supprimer leurs dossiers.
+     * @throws Exception si la suppression ou le rechargement des données échoue
+     */
     private void removeAllCopies() throws Exception {
         List<Row> allCopies = copies();
         if (allCopies.isEmpty()) {
@@ -324,6 +647,11 @@ public class CopiesController extends ViewSupport {
         info(allCopies.size() + " copie(s) supprimée(s) de l'évaluation; les dossiers ont été conservés.");
     }
 
+    /**
+     * Supprime transactionnellement les copies et leurs données de correction.
+     * @param removedCopies copies dont les données doivent être supprimées
+     * @throws Exception si la transaction échoue
+     */
     private void removeCopyRecords(List<Row> removedCopies) throws Exception {
         long evaluation = main.evaluationId();
         db.beginTransaction();
@@ -348,7 +676,12 @@ public class CopiesController extends ViewSupport {
         }
     }
 
-    /** Renomme une ou plusieurs copies et indique le nombre traité si une erreur interrompt le lot. */
+    /**
+     * Renomme une ou plusieurs copies et indique le nombre traité si une erreur interrompt le lot.
+     * @param all indique si toutes les copies doivent être traitées
+     * @param anonymise indique s'il s'agit d'une anonymisation plutôt que d'une restauration
+     * @throws Exception si le renommage ou le rechargement des copies échoue
+     */
     private void rename(boolean all, boolean anonymise) throws Exception {
         main.evaluationId();
         Path root = source();
@@ -385,7 +718,10 @@ public class CopiesController extends ViewSupport {
         info(completed + " dossier(s) renommés.");
     }
 
-    /** Choisit un sous-chemin après le premier niveau puis traite les copies correspondantes. */
+    /**
+     * Choisit un sous-chemin après le premier niveau puis traite les copies correspondantes.
+     * @throws Exception si la préparation ou l'aplatissement des dossiers échoue
+     */
     private void flattenAllCopies() throws Exception {
         List<Row> allCopies = copies();
         if (allCopies.isEmpty()) {
@@ -405,6 +741,7 @@ public class CopiesController extends ViewSupport {
         List<String> choices = options.stream().map(Path::toString).toList();
         ChoiceDialog<String> dialog = new ChoiceDialog<>(choices.get(0), choices);
         UiStyles.apply(dialog.getDialogPane());
+        UiStyles.limitWidth(dialog.getDialogPane());
         dialog.initOwner(stage);
         dialog.setTitle("Choisir un sous-dossier");
         dialog.setHeaderText("Le premier niveau (nom de l'élève) est ignoré. Sélectionnez le sous-chemin à conserver.");

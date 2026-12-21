@@ -8,6 +8,36 @@ Application de correction en français pour organiser les évaluations, anonymis
 
 ## Installation
 
+Les installateurs contiennent Java et ne nécessitent pas de JDK. Sous Windows, lancez le fichier `.exe` avec le compte qui utilisera l'application, sans « Exécuter en tant qu'administrateur ». Sous macOS, ouvrez le fichier `.pkg` depuis la session de la personne qui utilisera l'application et autorisez l'accès au trousseau si demandé.
+
+L'installation crée une clé aléatoire dans le Gestionnaire d'identifiants Windows ou le trousseau macOS du compte connecté. La base installée se trouve dans `~/.gestion-correction-installed` : elle est distincte de `~/.gestion-correction` et ne modifie pas l'ancienne base ni son `.env`. Chaque installation initialise uniquement le compte qui l'effectue ; un autre compte doit effectuer sa propre installation. Une réinstallation conserve la clé. Si la clé est absente alors qu'une base ou un marqueur existe, aucune nouvelle clé n'est générée.
+
+**Sauvegardez la clé avant d'utiliser l'application.** Dans la version installée, ouvrez le menu « Gestion » puis choisissez « Exporter la clé » pour créer un nouveau fichier texte. Ce fichier contient la clé **en clair** : placez-le dans un emplacement protégé, séparément de la base, et ne le partagez pas. L'élément « Restaurer la clé » du même menu permet de choisir ce fichier ; si la base ne démarre pas, le dialogue d'erreur propose aussi la restauration. Une clé présente dans le coffre n'est jamais remplacée et, si une base existe, la clé sauvegardée est vérifiée avant sa restauration.
+
+Il est aussi possible d'afficher volontairement la clé dans un terminal privé pour la conserver dans un gestionnaire de mots de passe :
+
+```powershell
+# Windows PowerShell : adaptez le dossier si l'application n'est pas à son emplacement par défaut.
+$app = Join-Path $env:LOCALAPPDATA 'gestion-correction'
+& "$app\runtime\bin\java.exe" --enable-native-access=ALL-UNNAMED -cp "$app\app\*" ca.gestioncorrection.persistence.KeyRecovery backup
+```
+
+```sh
+# macOS
+app="/Applications/gestion-correction.app/Contents"
+"$app/runtime/Contents/Home/bin/java" --enable-native-access=ALL-UNNAMED -cp "$app/app/*" ca.gestioncorrection.persistence.KeyRecovery backup
+```
+
+La commande demande confirmation avant d'afficher la clé : ne partagez pas le terminal, ne redirigez pas sa sortie et effacez son contenu visible ensuite. Pour restaurer une clé absente du coffre, lancez la même commande avec `restore` au lieu de `backup` et saisissez la clé sans écho. Une clé déjà présente n'est jamais remplacée. Si une base existe, la restauration vérifie d'abord que la clé peut l'ouvrir. Sur un nouvel ordinateur, avant de créer une base, supprimez uniquement l'identifiant **nouvellement généré** `ca.gestioncorrection.database` du Gestionnaire d'identifiants ou du Trousseau, restaurez la clé sauvegardée, puis copiez la base sauvegardée lorsque l'application est fermée. Ne supprimez jamais une clé dont vous pourriez encore avoir besoin.
+
+Sauvegardez aussi régulièrement le dossier de données lorsque l'application est fermée. Sans la clé correspondante, la base chiffrée est irrécupérable. Le coffre protège la clé au repos, mais ne la protège pas contre un programme malveillant exécuté dans le même compte, un administrateur ou l'accès à la mémoire de l'application. Les copies et exports restent non chiffrés.
+
+### Construire les installateurs
+
+Pour construire les installateurs, utilisez un JDK 25. Sur Windows, installez WiX et ses extensions Util et UI, puis exécutez `.\gradlew.bat jpackage`. Sur macOS, exécutez `bash gradlew jpackage` sur un Mac. Les fichiers sont produits dans `build/jpackage`. La signature Windows et la signature/notarisation Apple exigent des certificats distincts et ne sont pas configurées ; les systèmes peuvent avertir ou bloquer les paquets non signés. Vérifiez le paquet macOS sur les versions et architectures cibles avant distribution.
+
+### Exécution depuis le code source
+
 1. Installez un JDK 17 à 25 et définissez `JAVA_HOME`. Une connexion Internet est nécessaire au premier démarrage.
 2. À la racine du projet, copiez `.env.example` vers `.env` s'il n'existe pas. Définissez `DB_KEY` avec une clé aléatoire de 64 caractères hexadécimaux. Sous Windows PowerShell, utilisez **une seule fois** :
 
@@ -31,6 +61,8 @@ Application de correction en français pour organiser les évaluations, anonymis
 
    Sous Linux ou macOS, utilisez `bash gradlew run`.
 
+Dans cette version aussi, le menu « Gestion » permet d'exporter la clé dans un nouveau fichier ou de restaurer une clé absente du `.env`. La restauration vérifie la clé par rapport à la base existante et ne remplace jamais une clé configurée. Si la clé manque au démarrage, le dialogue d'erreur propose sa restauration.
+
 Pour créer et lancer le JAR avec ses dépendances, utilisez :
 
 ```powershell
@@ -45,11 +77,23 @@ La base est chiffrée, mais `.env` contient la clé en clair : protégez ce fich
 
 ## Copies
 
-Une copie vide peut être ajoutée même si le dossier des copies n'est pas configuré. Dans ce cas, l'application enregistre la copie sans créer de dossier sur le disque; le dossier des copies peut être configuré ultérieurement dans « Dossiers ». Lors de l'importation des sous-dossiers, choisissez le format des noms parmi « Prénom Nom (DA) », « Nom, Prénom (DA) », « Prénom Nom » et « Nom, Prénom ». Les mots supplémentaires sont ajoutés au nom de famille. Un dossier qui ne correspond pas au format choisi est quand même importé, mais sans association de nom, prénom ou DA. Après anonymisation, l'interface n'affiche ni le nom, ni le prénom, ni le numéro de DA et ne permet pas de consulter ou modifier l'association avant la désanonymisation.
+Une copie vide peut être ajoutée même si le dossier des copies n'est pas configuré. Dans ce cas, l'application enregistre la copie sans créer de dossier sur le disque; le dossier des copies peut être configuré ultérieurement dans « Dossiers ». À l'ajout d'une copie vide comme à la modification de son association, choisissez une personne (nom, prénom et numéro de DA facultatif) ou une équipe (un seul nom); les exports d'équipe utilisent ce nom. Lors de l'importation des sous-dossiers, choisissez le format des noms parmi « Prénom Nom (DA) », « Nom, Prénom (DA) », « Prénom Nom » et « Nom, Prénom ». Les mots supplémentaires sont ajoutés au nom de famille. Un dossier qui ne correspond pas au format choisi est quand même importé, mais sans association de nom, prénom ou DA. Après anonymisation, l'interface n'affiche ni le nom, ni le prénom, ni le numéro de DA et ne permet pas de consulter ou modifier l'association avant la désanonymisation.
+
+Dans l'onglet « Copies », « Ajouter des élèves en série » permet de saisir plusieurs personnes sans rouvrir le menu. Chaque ajout est enregistré immédiatement, avec son numéro de DA facultatif; un dossier vide est créé si le dossier des copies est configuré. Fermer la fenêtre conserve les élèves déjà ajoutés.
+
+Le tableau de l'onglet « Copies » présente le résumé des notes et les dossiers. Sélectionnez une ligne pour utiliser les actions sur cette copie ou la corriger.
+
+Les infobulles des commandes et des listes sont accessibles au survol ou avec F1 lorsque le contrôle est sélectionné. Dans la correction, Entrée ou Espace permet de retenir ou retirer le bloc sélectionné.
+
+Sous Windows 11, la barre de titre native reprend la couleur du thème. Sur les autres systèmes ou versions de Windows, elle conserve la couleur système.
 
 ## Plagiat
 
 Dans l'onglet de correction, cochez « Copie plagiée » pour attribuer zéro à la copie. Le document exporté ne contient alors que la mention de plagiat et la note zéro. Les notes, commentaires et autres données de correction restent enregistrés; décochez la case pour les réutiliser et retrouver la note calculée.
+
+## Statistiques
+
+L'onglet « Statistiques » présente les données de l'évaluation sélectionnée. Les moyennes portent sur les notes saisies pour chaque critère ou indicateur ; les notes absentes et les copies signalées pour plagiat en sont exclues. Le nombre de notes utilisées est indiqué. Les commentaires affichés concernent strictement plus de 20 % de toutes les copies, y compris les copies signalées pour plagiat ; un même texte est regroupé par critère et une copie n'est comptée qu'une fois par texte.
 
 ## Importer et exporter une grille
 

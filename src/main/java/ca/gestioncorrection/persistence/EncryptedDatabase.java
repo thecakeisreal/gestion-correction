@@ -19,6 +19,7 @@ import java.util.Properties;
  * @author AI
  */
 public final class EncryptedDatabase {
+    /** Empêche l'instanciation de cette classe utilitaire. */
     private EncryptedDatabase() {}
 
     /**
@@ -29,7 +30,18 @@ public final class EncryptedDatabase {
      * @throws Exception si la configuration, la migration ou l'ouverture échoue
      */
     public static Database open(Path directory, Path envFile) throws Exception {
-        String key = loadKey(envFile);
+        return openWithKey(directory, loadKey(envFile));
+    }
+
+    /**
+     * Ouvre une base avec une clé obtenue auprès d'un stockage sécurisé.
+     * @param directory dossier des bases locales
+     * @param key clé hexadécimale de la base
+     * @return connexion à la base chiffrée
+     * @throws Exception si la migration ou l'ouverture échoue
+     */
+    public static Database openWithKey(Path directory, String key) throws Exception {
+        validateKey(key);
         Files.createDirectories(directory);
         Path encrypted = directory.resolve("correction-encrypted.db");
         Path original = directory.resolve("correction.db");
@@ -54,12 +66,18 @@ public final class EncryptedDatabase {
      */
     static void validateKey(String key) {
         if (key == null || !key.matches("[0-9a-fA-F]{64}")) {
-            throw new IllegalArgumentException("DB_KEY doit contenir exactement 64 caractères hexadécimaux aléatoires dans .env.");
+            throw new IllegalArgumentException("La clé doit contenir exactement 64 caractères hexadécimaux aléatoires.");
         }
     }
 
-    /** Lit la clé sans la journaliser et accepte la marque UTF-8 produite par Windows PowerShell. */
-    private static String loadKey(Path envFile) throws IOException {
+    /**
+     * Lit la clé sans la journaliser et accepte la marque UTF-8 produite par Windows PowerShell.
+     * @param envFile fichier contenant la propriété {@code DB_KEY}
+     * @return clé hexadécimale validée
+     * @throws IOException si le fichier ne peut pas être lu
+     * @throws IllegalArgumentException si la clé est absente ou invalide
+     */
+    static String loadKey(Path envFile) throws IOException {
         Properties properties = new Properties();
         String content = Files.readString(envFile, StandardCharsets.UTF_8);
         if (content.startsWith("\uFEFF")) content = content.substring(1);
@@ -69,7 +87,13 @@ public final class EncryptedDatabase {
         return key;
     }
 
-    /** Copie un instantané cohérent, chiffre la copie et vérifie son intégrité avant publication. */
+    /**
+     * Copie un instantané cohérent, chiffre la copie et vérifie son intégrité avant publication.
+     * @param original chemin de la base non chiffrée
+     * @param encrypted destination de la base chiffrée
+     * @param key clé utilisée pour chiffrer la copie
+     * @throws Exception si la copie, le chiffrement, la vérification ou la publication échoue
+     */
     private static void migrate(Path original, Path encrypted, String key) throws Exception {
         Path temporary = Files.createTempFile(encrypted.toAbsolutePath().getParent(), "correction-migration-", ".db");
         try {

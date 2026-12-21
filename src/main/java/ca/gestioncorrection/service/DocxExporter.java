@@ -31,6 +31,12 @@ import java.util.Set;
  * @author AI
  */
 public final class DocxExporter {
+    /** Largeur OOXML exprimée en unités de 1/50 de pour cent. */
+    private static final int TABLE_WIDTH_PERCENT_UNITS = 5000;
+    /** Largeur utile d'une page paysage lettre, en twips. */
+    private static final int TABLE_WIDTH_TWIPS = 14760;
+
+    /** Base contenant la grille et les résultats à exporter. */
     private final Database db;
     /**
      * Initialise l'exporteur avec la base contenant les grilles et corrections.
@@ -60,12 +66,21 @@ public final class DocxExporter {
     public static String filename(Map<String, Object> copy) {
         String nom = Objects.toString(copy.get("nom"), "").trim();
         String prenom = Objects.toString(copy.get("prenom"), "").trim();
+        if ("EQUIPE".equals(Objects.toString(copy.get("association_type"), "PERSONNE"))) {
+            return filename(nom.isBlank() ? Objects.toString(copy.get("dossier"), "").trim() : nom);
+        }
         return nom.isBlank() || prenom.isBlank()
                 ? filename(Objects.toString(copy.get("dossier"), "").trim())
                 : filename(nom, prenom);
     }
 
-    private static String filename(String base) {
+    /**
+     * Produit le nom du document à partir d'un seul nom, notamment celui d'une équipe.
+     * @param base nom de la copie ou de l'équipe
+     * @return nom de fichier avec l'extension DOCX
+     * @throws IllegalArgumentException si le nom est vide ou invalide sous Windows
+     */
+    public static String filename(String base) {
         if (base.isBlank()) throw new IllegalArgumentException("Le nom de la copie ou de son dossier est requis pour exporter.");
         if (base.matches(".*[<>:\"/\\\\|?*\\p{Cntrl}].*") || base.endsWith(".") || base.endsWith(" "))
             throw new IllegalArgumentException("Le nom ou le dossier contient un caractère interdit dans un nom de fichier Windows.");
@@ -135,7 +150,14 @@ public final class DocxExporter {
         }
     }
 
-    /** Écrit la grille et la note calculée d'une copie sans signalement de plagiat. */
+    /**
+     * Écrit la grille et la note calculée d'une copie sans signalement de plagiat.
+     * @param doc document Word à compléter
+     * @param evaluation données de l'évaluation
+     * @param evalId identifiant de l'évaluation
+     * @param copyId identifiant de la copie
+     * @throws Exception si la lecture des résultats ou l'écriture du document échoue
+     */
     private void writeGradedDocument(XWPFDocument doc, Map<String, Object> evaluation,
                                      long evalId, long copyId) throws Exception {
         line(doc, "Grille de correction — " + evaluation.get("nom"), true);
@@ -147,7 +169,9 @@ public final class DocxExporter {
         line(doc, "Cours : " + text(courses.get(0), "nom"), false);
         List<Map<String, Object>> criteria = db.query("SELECT * FROM critere WHERE evaluation_id=? ORDER BY region, id", evalId);
         List<Map<String, Object>> levels = db.query(
-                "SELECT * FROM niveau WHERE evaluation_id=? ORDER BY minimum, id", evalId);
+                "SELECT * FROM niveau WHERE evaluation_id=? ORDER BY "
+                        + "CASE WHEN minimum IS NULL AND maximum IS NULL THEN 1 ELSE 0 END,"
+                        + "maximum DESC,minimum DESC,id", evalId);
         if (criteria.isEmpty()) line(doc, "Aucun critère défini.", false);
         writeTable(doc, criteria, levels, copyId, false);
         Map<String, Object> criterionTotal = db.query(
@@ -171,11 +195,18 @@ public final class DocxExporter {
             total = total.subtract(amount);
             deductions.add(formatLoss(amount) + " " + text(deduction, "texte"));
         }
-        line(doc, "Déductions : " + (deductions.isEmpty() ? "0" : String.join("; ", deductions)), false);
+        // Une copie sans déduction ne doit pas afficher de ligne de déductions.
+        if (!deductions.isEmpty()) line(doc, "Déductions : " + String.join("; ", deductions), false);
         line(doc, "Note totale : " + formatNumber(total) + " points", true);
     }
 
-    /** Écrit le modèle de grille sans données propres à une copie. */
+    /**
+     * Écrit le modèle de grille sans données propres à une copie.
+     * @param doc document Word à compléter
+     * @param evaluation données de l'évaluation
+     * @param evalId identifiant de l'évaluation
+     * @throws Exception si la lecture de la grille ou l'écriture du document échoue
+     */
     private void writeEmptyGridDocument(XWPFDocument doc, Map<String, Object> evaluation,
                                         long evalId) throws Exception {
         line(doc, "Grille de correction — " + evaluation.get("nom"), true);
@@ -188,12 +219,22 @@ public final class DocxExporter {
         List<Map<String, Object>> criteria = db.query(
                 "SELECT * FROM critere WHERE evaluation_id=? ORDER BY region,id", evalId);
         List<Map<String, Object>> levels = db.query(
-                "SELECT * FROM niveau WHERE evaluation_id=? ORDER BY minimum,id", evalId);
+                "SELECT * FROM niveau WHERE evaluation_id=? ORDER BY "
+                        + "CASE WHEN minimum IS NULL AND maximum IS NULL THEN 1 ELSE 0 END,"
+                        + "maximum DESC,minimum DESC,id", evalId);
         if (criteria.isEmpty()) line(doc, "Aucun critère défini.", false);
         writeTable(doc, criteria, levels, 0, true);
     }
 
-    /** Écrit une ligne par critère, avec une colonne pour chaque niveau et une pour les commentaires. */
+    /**
+     * Écrit une ligne par critère, avec une colonne pour chaque niveau et une pour les commentaires.
+     * @param doc document Word à compléter
+     * @param criteria critères à exporter
+     * @param levels niveaux de performance de la grille
+     * @param copyId identifiant de la copie
+     * @param emptyGrid indique si le document est une grille sans résultats de copie
+     * @throws Exception si la lecture des données ou l'écriture du tableau échoue
+     */
     private void writeTable(XWPFDocument doc, List<Map<String, Object>> criteria,
                             List<Map<String, Object>> levels, long copyId, boolean emptyGrid) throws Exception {
         List<String> headers = new ArrayList<>(List.of("Critère", "Indicateur", "Points\n(obtenus / pondération)"));
@@ -323,24 +364,78 @@ public final class DocxExporter {
         }
     }
 
-    /** Applique une largeur proportionnelle à chaque colonne de la grille. */
+    /**
+     * Applique les mêmes largeurs en pourcentages au tableau et à toutes ses lignes.
+     * @param table tableau à dimensionner
+     * @param levelCount nombre de niveaux de performance
+     */
     private static void setColumnWidths(XWPFTable table, int levelCount) {
-        int[] weights = columnWeights(levelCount);
-        int total = 0;
-        for (int weight : weights) total += weight;
+        int[] widths = columnWidths(levelCount);
+        var tableGrid = table.getCTTbl().getTblGrid();
+        if (tableGrid == null) {
+            tableGrid = table.getCTTbl().addNewTblGrid();
+        }
+        while (tableGrid.sizeOfGridColArray() > 0) {
+            tableGrid.removeGridCol(tableGrid.sizeOfGridColArray() - 1);
+        }
+        for (int width : columnWidthsInTwips(widths)) {
+            tableGrid.addNewGridCol().setW(BigInteger.valueOf(width));
+        }
         for (XWPFTableRow row : table.getRows()) {
-            ensureCellCount(row, weights.length);
-            setColumnWidths(row, weights, total);
+            ensureCellCount(row, widths.length);
+            setColumnWidths(row, widths);
         }
     }
 
+    /**
+     * Applique à une ligne les largeurs correspondant au nombre de niveaux.
+     * @param row ligne à dimensionner
+     * @param levelCount nombre de niveaux de performance
+     */
     private static void setColumnWidths(XWPFTableRow row, int levelCount) {
-        int[] weights = columnWeights(levelCount);
-        int total = 0;
-        for (int weight : weights) total += weight;
-        setColumnWidths(row, weights, total);
+        setColumnWidths(row, columnWidths(levelCount));
     }
 
+    /**
+     * Répartit 100 % en unités OOXML pour que chaque ligne ait exactement la même largeur.
+     * @param levelCount nombre de niveaux de performance
+     * @return largeurs des colonnes en unités de pourcentage OOXML
+     */
+    private static int[] columnWidths(int levelCount) {
+        int[] weights = columnWeights(levelCount);
+        int totalWeight = 0;
+        for (int weight : weights) totalWeight += weight;
+        int[] widths = new int[weights.length];
+        int allocated = 0;
+        for (int index = 0; index < weights.length - 1; index++) {
+            widths[index] = TABLE_WIDTH_PERCENT_UNITS * weights[index] / totalWeight;
+            allocated += widths[index];
+        }
+        widths[widths.length - 1] = TABLE_WIDTH_PERCENT_UNITS - allocated;
+        return widths;
+    }
+
+    /**
+     * Projette les pourcentages sur la largeur imprimable sans écart d'arrondi entre les colonnes.
+     * @param percentageWidths largeurs des colonnes en unités de pourcentage OOXML
+     * @return largeurs correspondantes en twips
+     */
+    private static int[] columnWidthsInTwips(int[] percentageWidths) {
+        int[] widths = new int[percentageWidths.length];
+        int allocated = 0;
+        for (int index = 0; index < percentageWidths.length - 1; index++) {
+            widths[index] = TABLE_WIDTH_TWIPS * percentageWidths[index] / TABLE_WIDTH_PERCENT_UNITS;
+            allocated += widths[index];
+        }
+        widths[widths.length - 1] = TABLE_WIDTH_TWIPS - allocated;
+        return widths;
+    }
+
+    /**
+     * Détermine les poids relatifs des colonnes de la grille.
+     * @param levelCount nombre de niveaux de performance
+     * @return poids des colonnes dans l'ordre du tableau
+     */
     private static int[] columnWeights(int levelCount) {
         int[] weights = new int[levelCount + 4];
         weights[0] = 3;
@@ -351,38 +446,68 @@ public final class DocxExporter {
         return weights;
     }
 
-    private static void setColumnWidths(XWPFTableRow row, int[] weights, int total) {
-        for (int column = 0; column < weights.length; column++) {
-            row.getCell(column).setWidth(String.format(Locale.ROOT, "%.2f%%", weights[column] * 100.0 / total));
+    /**
+     * Applique à une ligne les largeurs de colonnes fournies.
+     * @param row ligne à dimensionner
+     * @param widths largeurs en unités de pourcentage OOXML
+     */
+    private static void setColumnWidths(XWPFTableRow row, int[] widths) {
+        for (int column = 0; column < widths.length; column++) {
+            row.getCell(column).setWidth(String.format(Locale.ROOT, "%.2f%%", widths[column] / 50.0));
         }
     }
 
-    /** Aligne chaque ligne exportée sur le nombre de colonnes défini par l'en-tête. */
+    /**
+     * Aligne chaque ligne exportée sur le nombre de colonnes défini par l'en-tête.
+     * @param row ligne à ajuster
+     * @param columnCount nombre de cellules attendu dans la ligne
+     */
     private static void ensureCellCount(XWPFTableRow row, int columnCount) {
         while (row.getTableCells().size() < columnCount) row.addNewTableCell();
         while (row.getTableCells().size() > columnCount) row.removeCell(row.getTableCells().size() - 1);
     }
 
-    /** Remplace le contenu d'une cellule et conserve les retours à la ligne. */
+    /**
+     * Remplace le contenu d'une cellule et conserve les retours à la ligne.
+     * @param cell cellule du document Word
+     * @param text texte à écrire
+     * @param bold indique si le texte doit être affiché en gras
+     */
     private static void setCellText(XWPFTableCell cell, String text, boolean bold) {
         clearCell(cell);
         addCellParagraph(cell, text, bold, false);
     }
 
+    /**
+     * Écrit l'indicateur sur la première série et laisse un paragraphe vide pour les suivantes.
+     * @param cell cellule du document Word
+     * @param indicator données de l'indicateur
+     * @param firstSeries indique si la cellule correspond à la première série
+     */
     private static void setIndicatorCell(XWPFTableCell cell, Map<String, Object> indicator,
                                          boolean firstSeries) {
         clearCell(cell);
-        if (firstSeries) addCellParagraph(cell, text(indicator, "texte"), false, false);
+        // Word exige aussi un paragraphe dans une cellule de continuation fusionnée.
+        addCellParagraph(cell, firstSeries ? text(indicator, "texte") : "", false, false);
     }
 
-    /** Marque une cellule comme départ ou continuation d'une fusion verticale Word. */
+    /**
+     * Marque une cellule comme départ ou continuation d'une fusion verticale Word.
+     * @param cell cellule du document Word
+     * @param first indique si la cellule commence la fusion verticale
+     */
     private static void setVerticalMerge(XWPFTableCell cell, boolean first) {
         CTTcPr properties = cell.getCTTc().isSetTcPr()
                 ? cell.getCTTc().getTcPr() : cell.getCTTc().addNewTcPr();
         properties.addNewVMerge().setVal(first ? STMerge.RESTART : STMerge.CONTINUE);
     }
 
-    /** Ajoute les seuls textes des blocs d'une série et met en évidence les choix enregistrés. */
+    /**
+     * Ajoute les seuls textes des blocs d'une série et met en évidence les choix enregistrés.
+     * @param cell cellule du document Word
+     * @param blocks blocs de la série pour le niveau
+     * @param selected identifiants des blocs sélectionnés
+     */
     private static void setSeriesLevelCell(XWPFTableCell cell, List<Map<String, Object>> blocks,
                                            Set<Long> selected) {
         clearCell(cell);
@@ -399,12 +524,23 @@ public final class DocxExporter {
         if (hasSelection) cell.setColor("FFF2CC");
     }
 
+    /**
+     * Supprime les paragraphes existants d'une cellule.
+     * @param cell cellule à vider
+     */
     private static void clearCell(XWPFTableCell cell) {
         for (int index = cell.getParagraphs().size() - 1; index >= 0; index--) {
             cell.removeParagraph(index);
         }
     }
 
+    /**
+     * Ajoute un paragraphe en conservant les retours à la ligne et la mise en évidence.
+     * @param cell cellule à compléter
+     * @param text texte à écrire
+     * @param bold indique si le texte est en gras
+     * @param highlight indique si le texte est surligné
+     */
     private static void addCellParagraph(XWPFTableCell cell, String text, boolean bold, boolean highlight) {
         XWPFRun run = cell.addParagraph().createRun();
         run.setBold(bold);
@@ -417,6 +553,14 @@ public final class DocxExporter {
         }
     }
 
+    /**
+     * Formate la note et le maximum d'un critère selon son mode de points.
+     * @param copyId identifiant de la copie
+     * @param criterionId identifiant du critère corrigé
+     * @param criterion données du critère
+     * @return note et maximum, avec un tiret si aucune note n'est saisie
+     * @throws Exception si la lecture des notes échoue
+     */
     private String criterionPoints(long copyId, long criterionId, Map<String, Object> criterion)
             throws Exception {
         long rubricId = rubricId(criterion);
@@ -438,7 +582,17 @@ public final class DocxExporter {
         return earned + " / " + formatNumber(criterion.get("ponderation"));
     }
 
-    /** Exporte la note et le maximum propres à un indicateur quand ils sont configurés. */
+    /**
+     * Exporte la note et le maximum propres à un indicateur quand ils sont configurés.
+     * @param copyId identifiant de la copie
+     * @param criterionId identifiant du critère
+     * @param criterion données du critère
+     * @param indicator données de l'indicateur
+     * @param indicatorIndex position de l'indicateur dans le critère
+     * @param emptyGrid indique si le document est une grille sans résultats de copie
+     * @return note et maximum de l'indicateur, ou texte vide si rien ne doit être affiché
+     * @throws Exception si la lecture des notes échoue
+     */
     private String indicatorPoints(long copyId, long criterionId, Map<String, Object> criterion,
                                    Map<String, Object> indicator, int indicatorIndex,
                                    boolean emptyGrid) throws Exception {
@@ -453,14 +607,21 @@ public final class DocxExporter {
         return (earned.equals("non saisis") ? "—" : earned) + " / " + formatNumber(maximum);
     }
 
-    /** Retourne le critère propriétaire des indicateurs, séries et commentaires partagés. */
+    /**
+     * Retourne le critère propriétaire des indicateurs, séries et commentaires partagés.
+     * @param criterion données du critère affiché
+     * @return identifiant du critère portant les définitions partagées
+     */
     private static long rubricId(Map<String, Object> criterion) {
         Object linkedId = criterion.get("rubrique_id");
         return linkedId instanceof Number number
                 ? number.longValue() : ((Number) criterion.get("id")).longValue();
     }
 
-    /** Configure une page lettre en orientation paysage avec des marges adaptées au tableau. */
+    /**
+     * Configure une page lettre en orientation paysage avec des marges adaptées au tableau.
+     * @param doc document Word à compléter
+     */
     private static void setLandscape(XWPFDocument doc) {
         CTSectPr section = doc.getDocument().getBody().isSetSectPr()
                 ? doc.getDocument().getBody().getSectPr() : doc.getDocument().getBody().addNewSectPr();
@@ -473,29 +634,60 @@ public final class DocxExporter {
         margins.setBottom(BigInteger.valueOf(540));
         margins.setLeft(BigInteger.valueOf(540));
         margins.setRight(BigInteger.valueOf(540));
+        // Les distances d'en-tête, de pied de page et de reliure sont obligatoires en OOXML.
+        margins.setHeader(BigInteger.valueOf(360));
+        margins.setFooter(BigInteger.valueOf(360));
+        margins.setGutter(BigInteger.ZERO);
     }
 
+    /**
+     * Extrait une valeur textuelle d'une ligne de base de données.
+     * @param row ligne à consulter
+     * @param key nom de la colonne
+     * @return texte de la valeur, ou chaîne vide si elle est absente
+     */
     private static String text(Map<String, Object> row, String key) {
         return Objects.toString(row.get(key), "");
     }
 
+    /**
+     * Formate une perte en valeur négative entre parenthèses.
+     * @param loss perte numérique
+     * @return perte formatée
+     */
     private static String formatLoss(Object loss) {
         return "(" + new BigDecimal(loss.toString()).abs().negate().stripTrailingZeros().toPlainString() + ")";
     }
 
+    /**
+     * Formate un nombre avec au plus une décimale, indépendamment de la locale.
+     * @param value valeur numérique
+     * @return nombre formaté
+     */
     private static String formatNumber(Object value) {
         DecimalFormat format = new DecimalFormat("0.#", DecimalFormatSymbols.getInstance(Locale.ROOT));
         format.setRoundingMode(RoundingMode.HALF_UP);
         return format.format(new BigDecimal(value.toString()));
     }
 
-    /** Retourne la note enregistrée pour une région ou un critère, ou indique qu'elle manque. */
+    /**
+     * Retourne la note enregistrée pour une région ou un critère, ou indique qu'elle manque.
+     * @param copy identifiant de la copie
+     * @param key clé de la note
+     * @return note formatée, ou {@code non saisis} si elle est absente
+     * @throws Exception si la lecture de la note échoue
+     */
     private String score(long copy, String key) throws Exception {
         List<Map<String, Object>> rows = db.query("SELECT points FROM note WHERE copie_id=? AND cible=?", copy, key);
         return rows.isEmpty() ? "non saisis" : formatNumber(rows.get(0).get("points"));
     }
 
-    /** Ajoute un paragraphe au document en conservant les retours à la ligne du texte. */
+    /**
+     * Ajoute un paragraphe au document en conservant les retours à la ligne du texte.
+     * @param doc document Word à compléter
+     * @param text texte à écrire
+     * @param bold indique si le texte doit être affiché en gras
+     */
     private static void line(XWPFDocument doc, String text, boolean bold) {
         XWPFParagraph p = doc.createParagraph();
         XWPFRun run = p.createRun();

@@ -28,37 +28,78 @@ import java.util.regex.Pattern;
  * @author AI
  */
 public final class GridDocxImporter {
+    /** En-tête de niveau contenant un nom et une plage numérique. */
     private static final Pattern LEVEL_HEADER =
             Pattern.compile("^(.+?)\\s*\\[\\s*(-?\\d+(?:[.,]\\d+)?)\\s*[-–—]\\s*(-?\\d+(?:[.,]\\d+)?)\\s*]$");
+    /** Début d'un commentaire précédé de sa perte entre parenthèses. */
     private static final Pattern COMMENT =
             Pattern.compile("^\\((-?\\d+(?:[.,]\\d+)?)\\)\\s*(.*)$");
 
-    /** Niveau de correction avec une plage de points facultative dans le document source. */
+    /**
+     * Niveau de correction avec une plage de points facultative dans le document source.
+     * @param name nom du niveau
+     * @param minimum borne minimale, ou {@code null} si absente
+     * @param maximum borne maximale, ou {@code null} si absente
+     * @author AI
+     */
     public record Level(String name, Double minimum, Double maximum) {}
 
-    /** Commentaire associé à un critère et sa perte de points. */
+    /**
+     * Commentaire associé à un critère et sa perte de points.
+     * @param text texte du commentaire
+     * @param loss points retirés
+     * @author AI
+     */
     public record Comment(String text, double loss) {}
 
-    /** Série de blocs avec ses descriptions indexées par niveau. */
+    /**
+     * Série de blocs avec ses descriptions indexées par niveau.
+     * @param name nom de la série
+     * @param blocksByLevel descriptions regroupées dans l'ordre des niveaux
+     * @author AI
+     */
     public record Series(String name, List<List<String>> blocksByLevel) {
+        /** Copie les descriptions afin de conserver une série immuable. */
         public Series {
             blocksByLevel = blocksByLevel.stream().map(List::copyOf).toList();
         }
     }
 
-    /** Indicateur, pondération facultative et séries de blocs qui lui sont associées. */
+    /**
+     * Indicateur, pondération facultative et séries de blocs qui lui sont associées.
+     * @param text description de l'indicateur
+     * @param weight pondération maximale, ou {@code null} si absente
+     * @param series séries de blocs associées
+     * @author AI
+     */
     public record Indicator(String text, Double weight, List<Series> series) {
+        /** Copie les séries afin de conserver un indicateur immuable. */
         public Indicator {
             series = List.copyOf(series);
         }
 
-        /** Crée un indicateur sans pondération propre. */
+        /**
+         * Crée un indicateur sans pondération propre.
+         * @param text description de l'indicateur
+         * @param series séries de blocs associées
+         */
         public Indicator(String text, List<Series> series) {
             this(text, null, series);
         }
     }
 
-    /** Critère, indicateurs, mode de points, pondération et commentaires. */
+    /**
+     * Critère, indicateurs, mode de points, pondération et commentaires.
+     * @param region région du critère
+     * @param name nom du critère
+     * @param indicator description de l'indicateur historique
+     * @param weight pondération du critère
+     * @param blocksByLevel descriptions historiques regroupées par niveau
+     * @param comments commentaires associés
+     * @param pointsMode mode de saisie des points
+     * @param indicators indicateurs et séries associés
+     * @author AI
+     */
     public record Criterion(String region, String name, String indicator, double weight,
                             List<List<String>> blocksByLevel, List<Comment> comments,
                             String pointsMode, List<Indicator> indicators) {
@@ -69,7 +110,15 @@ public final class GridDocxImporter {
             indicators = List.copyOf(indicators);
         }
 
-        /** Crée une ancienne grille mono-indicateur dans son mode historique. */
+        /**
+         * Crée une ancienne grille mono-indicateur dans son mode historique.
+         * @param region région du critère
+         * @param name nom du critère
+         * @param indicator description de l'indicateur
+         * @param weight pondération du critère
+         * @param blocksByLevel descriptions regroupées par niveau
+         * @param comments commentaires associés
+         */
         public Criterion(String region, String name, String indicator, double weight,
                          List<List<String>> blocksByLevel, List<Comment> comments) {
             this(region, name, indicator, weight, blocksByLevel, comments, "CRITERE",
@@ -78,7 +127,12 @@ public final class GridDocxImporter {
         }
     }
 
-    /** Grille complète prête à être enregistrée dans une évaluation. */
+    /**
+     * Grille complète prête à être enregistrée dans une évaluation.
+     * @param levels niveaux de performance
+     * @param criteria critères de la grille
+     * @author AI
+     */
     public record Grid(List<Level> levels, List<Criterion> criteria) {
         /** Copie les collections afin que la grille importée reste immuable. */
         public Grid {
@@ -273,7 +327,12 @@ public final class GridDocxImporter {
         }
     }
 
-    /** Supprime les éléments de grille et les notes qui ne peuvent pas être conservés au remplacement. */
+    /**
+     * Supprime les éléments de grille et les notes qui ne peuvent pas être conservés au remplacement.
+     * @param db base de données utilisée
+     * @param evaluationId identifiant de l'évaluation
+     * @throws Exception si la suppression des données existantes échoue
+     */
     private static void clearExistingGrid(Database db, long evaluationId) throws Exception {
         db.execute("DELETE FROM commentaire_choisi WHERE commentaire_id IN "
                 + "(SELECT cm.id FROM commentaire cm JOIN critere cr ON cr.id=cm.critere_id "
@@ -297,7 +356,11 @@ public final class GridDocxImporter {
         db.execute("DELETE FROM niveau WHERE evaluation_id=?", evaluationId);
     }
 
-    /** Analyse les en-têtes et les lignes du tableau de grille. */
+    /**
+     * Analyse les en-têtes et les lignes du tableau de grille.
+     * @param table tableau Word contenant la grille
+     * @return grille extraite du tableau
+     */
     private Grid parseTable(XWPFTable table) {
         List<XWPFTableRow> rows = table.getRows();
         if (rows.isEmpty()) throw invalid("Le tableau de la grille est vide.");
@@ -402,7 +465,11 @@ public final class GridDocxImporter {
         return new Grid(levels, criteria);
     }
 
-    /** Détecte une cellule marquée comme continuation d'une fusion verticale Word. */
+    /**
+     * Détecte une cellule marquée comme continuation d'une fusion verticale Word.
+     * @param cell cellule du document Word
+     * @return {@code true} si la cellule continue une fusion verticale
+     */
     private static boolean isVerticalMergeContinuation(XWPFTableCell cell) {
         if (!cell.getCTTc().isSetTcPr()) return false;
         CTTcPr properties = cell.getCTTc().getTcPr();
@@ -411,6 +478,11 @@ public final class GridDocxImporter {
         return !merge.isSetVal() || STMerge.CONTINUE.equals(merge.getVal());
     }
 
+    /**
+     * Détecte le début d'une fusion verticale Word.
+     * @param cell cellule du document Word
+     * @return {@code true} si la cellule commence une fusion verticale
+     */
     private static boolean isVerticalMergeStart(XWPFTableCell cell) {
         if (!cell.getCTTc().isSetTcPr()) return false;
         CTTcPr properties = cell.getCTTc().getTcPr();
@@ -418,7 +490,12 @@ public final class GridDocxImporter {
                 && STMerge.RESTART.equals(properties.getVMerge().getVal());
     }
 
-    /** Analyse les cellules structurées des indicateurs et associe chaque bloc à sa série. */
+    /**
+     * Analyse les cellules structurées des indicateurs et associe chaque bloc à sa série.
+     * @param indicatorCell texte de la cellule des indicateurs
+     * @param blockCells textes des cellules de blocs, un par niveau
+     * @return mode de points et indicateurs avec leurs séries
+     */
     private static ParsedHierarchy parseHierarchy(String indicatorCell, List<String> blockCells) {
         List<String> lines = List.of(indicatorCell.split("\\R", -1));
         boolean structured = lines.stream()
@@ -496,7 +573,11 @@ public final class GridDocxImporter {
         return new ParsedHierarchy(pointsMode, result);
     }
 
-    /** Analyse les blocs marqués « Indicateur n / Série m : texte » en conservant les lignes longues. */
+    /**
+     * Analyse les blocs marqués « Indicateur n / Série m : texte » en conservant les lignes longues.
+     * @param value texte de la cellule de blocs
+     * @return textes des blocs regroupés par indicateur et série
+     */
     private static Map<SeriesKey, List<String>> parseHierarchicalBlocks(String value) {
         Map<SeriesKey, List<String>> blocks = new LinkedHashMap<>();
         StringBuilder current = null;
@@ -518,7 +599,11 @@ public final class GridDocxImporter {
         return blocks;
     }
 
-    /** Valide que chaque série contient une liste correspondant à chaque niveau de la grille. */
+    /**
+     * Valide que chaque série contient une liste correspondant à chaque niveau de la grille.
+     * @param criterion critère dont la hiérarchie doit être vérifiée
+     * @param levelCount nombre de niveaux de performance
+     */
     private static void validateHierarchy(Criterion criterion, int levelCount) {
         if (!criterion.pointsMode().equals("CRITERE") && !criterion.pointsMode().equals("INDICATEUR")) {
             throw invalid("Le mode de saisie des points est invalide.");
@@ -541,23 +626,51 @@ public final class GridDocxImporter {
         }
     }
 
+    /**
+     * Hiérarchie extraite des cellules d'un critère.
+     * @param pointsMode mode de saisie des points, éventuellement absent
+     * @param indicators indicateurs et séries analysés
+     */
     private record ParsedHierarchy(String pointsMode, List<Indicator> indicators) {}
+    /**
+     * Repère une série dans les marqueurs du document.
+     * @param indicator numéro d'indicateur
+     * @param series numéro de série
+     */
     private record SeriesKey(int indicator, int series) {}
 
+    /** Rassemble les lignes d'un critère avant sa conversion. */
     private static final class CriterionDraft {
+        /** Région du critère. */
         final String region;
+        /** Nom du critère. */
         final String name;
+        /** Pondération déclarée dans la colonne de points. */
         final double declaredWeight;
+        /** Indicateurs recueillis pour le critère. */
         final List<Indicator> indicators = new ArrayList<>();
+        /** Commentaires recueillis pour le critère. */
         final List<Comment> comments = new ArrayList<>();
+        /** Mode de points explicite, ou {@code null} s'il est absent. */
         String pointsMode;
 
+        /**
+         * Initialise un critère provisoire.
+         * @param region région du critère
+         * @param name nom du critère
+         * @param weight pondération déclarée
+         */
         CriterionDraft(String region, String name, double weight) {
             this.region = region;
             this.name = name;
             this.declaredWeight = weight;
         }
 
+        /**
+         * Construit le critère en déduisant le mode et la pondération au besoin.
+         * @return critère complet
+         * @throws IllegalArgumentException si aucun indicateur n'a été recueilli
+         */
         Criterion toCriterion() {
             if (indicators.isEmpty()) throw invalid("Un critère doit contenir au moins un indicateur.");
             List<List<String>> blocks = indicators.get(0).series().get(0).blocksByLevel();
@@ -571,7 +684,10 @@ public final class GridDocxImporter {
                     comments, resolvedMode, indicators);
         }
 
-        /** Refuse les métadonnées qui attribuent des modes différents au même critère. */
+        /**
+         * Refuse les métadonnées qui attribuent des modes différents au même critère.
+         * @param mode mode de saisie des points à vérifier
+         */
         void setPointsMode(String mode) {
             if (pointsMode != null && !pointsMode.equals(mode)) {
                 throw invalid("Le mode de saisie des points diffère des autres indicateurs du même critère.");
@@ -580,20 +696,37 @@ public final class GridDocxImporter {
         }
     }
 
+    /** Rassemble le texte et les séries d'un indicateur pendant l'analyse. */
     private static final class IndicatorDraft {
+        /** Texte de l'indicateur en cours de construction. */
         final StringBuilder text = new StringBuilder();
+        /** Séries indexées par leur numéro dans le document. */
         final Map<Integer, SeriesDraft> series = new LinkedHashMap<>();
+
+        /** Initialise un indicateur provisoire vide. */
+        private IndicatorDraft() {}
     }
 
+    /** Rassemble le nom d'une série pendant l'analyse. */
     private static final class SeriesDraft {
+        /** Nom de la série en cours de construction. */
         final StringBuilder name = new StringBuilder();
 
+        /** Initialise une série provisoire sans nom. */
         SeriesDraft() {}
 
+        /**
+         * Initialise une série provisoire avec son nom.
+         * @param name nom initial de la série
+         */
         SeriesDraft(String name) { this.name.append(name); }
     }
 
-    /** Analyse un en-tête de niveau, avec une plage facultative pour les niveaux qualitatifs. */
+    /**
+     * Analyse un en-tête de niveau, avec une plage facultative pour les niveaux qualitatifs.
+     * @param header texte de l'en-tête
+     * @return niveau extrait et ses bornes éventuelles
+     */
     private static Level parseLevel(String header) {
         String normalized = normalize(header);
         Matcher matcher = LEVEL_HEADER.matcher(normalized);
@@ -613,7 +746,10 @@ public final class GridDocxImporter {
                 + " » : utiliser un nom seul, ou le format « nom [minimum – maximum] ».");
     }
 
-    /** Refuse les plages de niveaux qui se chevauchent. */
+    /**
+     * Refuse les plages de niveaux qui se chevauchent.
+     * @param levels niveaux de performance de la grille
+     */
     private static void validateLevels(List<Level> levels) {
         if (levels.isEmpty()) {
             throw invalid("Aucun niveau défini : ajoutez au moins une colonne de niveau après « Points ».");
@@ -644,13 +780,23 @@ public final class GridDocxImporter {
         }
     }
 
+    /**
+     * Copie les listes de blocs en inversant éventuellement l'ordre des niveaux.
+     * @param blocksByLevel blocs regroupés par niveau
+     * @param reverseOrder indique si l'ordre des niveaux doit être inversé
+     * @return listes de blocs dans l'ordre demandé
+     */
     private static List<List<String>> reorderLevels(List<List<String>> blocksByLevel, boolean reverseOrder) {
         List<List<String>> ordered = new ArrayList<>(blocksByLevel);
         if (reverseOrder) Collections.reverse(ordered);
         return ordered;
     }
 
-    /** Sépare la région du nom du critère en ignorant une éventuelle ligne de note régionale. */
+    /**
+     * Sépare la région du nom du critère en ignorant une éventuelle ligne de note régionale.
+     * @param value texte de la cellule du critère
+     * @return tableau contenant la région, éventuellement vide, puis le nom du critère
+     */
     private static String[] parseCriterion(String value) {
         String label = value.lines().map(String::trim)
                 .filter(line -> !line.isEmpty() && !line.startsWith("Points de la région :"))
@@ -661,14 +807,22 @@ public final class GridDocxImporter {
         return new String[]{label.substring(0, separator).trim(), label.substring(separator + 3).trim()};
     }
 
-    /** Lit la pondération à droite de la barre dans la colonne de points. */
+    /**
+     * Lit la pondération à droite de la barre dans la colonne de points.
+     * @param value texte de la cellule de points
+     * @return texte après la dernière barre, ou texte entier si elle est absente
+     */
     private static String weightCell(String value) {
         int separator = value.lastIndexOf('/');
         if (separator < 0) return value.trim();
         return value.substring(separator + 1).trim();
     }
 
-    /** Lit une pondération d'indicateur facultative dans la colonne « Points ». */
+    /**
+     * Lit une pondération d'indicateur facultative dans la colonne « Points ».
+     * @param value texte de la cellule de points
+     * @return pondération numérique, ou {@code null} si elle n'est pas renseignée
+     */
     private static Double optionalPoints(String value) {
         String points = weightCell(value);
         if (points.isBlank() || points.equals("—") || points.equals("-")) return null;
@@ -677,7 +831,11 @@ public final class GridDocxImporter {
         return result;
     }
 
-    /** Lit le mode conservé dans les documents DOCX exportés par l'application. */
+    /**
+     * Lit le mode conservé dans les documents DOCX exportés par l'application.
+     * @param value texte contenant éventuellement le marqueur de mode
+     * @return mode trouvé, ou {@code null} en l'absence de marqueur
+     */
     private static String pointsMode(String value) {
         for (String line : value.split("\\R")) {
             Matcher mode = Pattern.compile("^Mode de points : (CRITERE|INDICATEUR)$").matcher(line.trim());
@@ -686,13 +844,21 @@ public final class GridDocxImporter {
         return null;
     }
 
-    /** Supprime le marqueur de mode avant d'analyser les indicateurs structurés. */
+    /**
+     * Supprime le marqueur de mode avant d'analyser les indicateurs structurés.
+     * @param value texte pouvant contenir le marqueur
+     * @return texte sans la ligne du marqueur
+     */
     private static String withoutPointsMode(String value) {
         return value.lines().filter(line -> !line.trim().matches("^Mode de points : (CRITERE|INDICATEUR)$"))
                 .reduce((first, second) -> first + "\n" + second).orElse("");
     }
 
-    /** Lit le texte visible d'un indicateur exporté avec ses métadonnées de grille. */
+    /**
+     * Lit le texte visible d'un indicateur exporté avec ses métadonnées de grille.
+     * @param value texte contenant l'indicateur et ses métadonnées
+     * @return texte visible de l'indicateur
+     */
     private static String indicatorText(String value) {
         StringBuilder text = new StringBuilder();
         for (String line : withoutPointsMode(value).split("\\R", -1)) {
@@ -703,7 +869,11 @@ public final class GridDocxImporter {
         return text.toString().trim();
     }
 
-    /** Lit les textes descriptifs d'une colonne de niveau en ignorant les cellules vides. */
+    /**
+     * Lit les textes descriptifs d'une colonne de niveau en ignorant les cellules vides.
+     * @param value texte de la cellule de niveau
+     * @return textes des blocs non vides
+     */
     private static List<String> parseBlocks(String value) {
         List<String> blocks = new ArrayList<>();
         for (String line : value.split("\\R")) {
@@ -713,7 +883,11 @@ public final class GridDocxImporter {
         return blocks;
     }
 
-    /** Découpe une cellule en séries séparées par une ligne vide, puis en blocs par ligne. */
+    /**
+     * Découpe une cellule en séries séparées par une ligne vide, puis en blocs par ligne.
+     * @param value texte de la cellule
+     * @return listes de blocs regroupés par série
+     */
     private static List<List<String>> parseBlockSeries(String value) {
         String content = value.trim();
         if (content.isEmpty()) return List.of(List.of());
@@ -724,7 +898,11 @@ public final class GridDocxImporter {
         return series.isEmpty() ? List.of(List.of()) : series;
     }
 
-    /** Lit les textes descriptifs d'une cellule de série, en ignorant les marqueurs de cellule vide. */
+    /**
+     * Lit les textes descriptifs d'une cellule de série, en ignorant les marqueurs de cellule vide.
+     * @param cell cellule du document Word
+     * @return textes des blocs non vides
+     */
     private static List<String> parseSeriesBlocks(XWPFTableCell cell) {
         List<String> blocks = new ArrayList<>();
         for (XWPFParagraph paragraph : cell.getParagraphs()) {
@@ -734,7 +912,11 @@ public final class GridDocxImporter {
         return blocks;
     }
 
-    /** Lit les commentaires exportés en associant leurs pertes à leurs textes, même sur plusieurs lignes. */
+    /**
+     * Lit les commentaires exportés en associant leurs pertes à leurs textes, même sur plusieurs lignes.
+     * @param value texte de la cellule des commentaires
+     * @return commentaires extraits et leurs pertes
+     */
     private static List<Comment> parseComments(String value) {
         List<Comment> comments = new ArrayList<>();
         StringBuilder text = null;
@@ -756,7 +938,12 @@ public final class GridDocxImporter {
         return comments;
     }
 
-    /** Convertit un nombre exporté avec un point ou une virgule décimale. */
+    /**
+     * Convertit un nombre exporté avec un point ou une virgule décimale.
+     * @param value texte numérique à convertir
+     * @param field description du champ pour le message d'erreur
+     * @return valeur numérique finie
+     */
     private static double parseNumber(String value, String field) {
         try {
             double result = Double.parseDouble(value.trim().replace(',', '.'));
@@ -766,24 +953,40 @@ public final class GridDocxImporter {
         throw invalid("Valeur numérique invalide pour " + field + " : " + value);
     }
 
-    /** Normalise les retours de ligne et espaces pour analyser les libellés de colonnes. */
+    /**
+     * Normalise les retours de ligne et espaces pour analyser les libellés de colonnes.
+     * @param value texte à normaliser
+     * @return texte dont les espaces consécutifs sont regroupés
+     */
     private static String normalize(String value) {
         return value.replace('\u00a0', ' ').replaceAll("\\s+", " ").trim();
     }
 
-    /** Conserve les séparations entre paragraphes d'une cellule DOCX. */
+    /**
+     * Conserve les séparations entre paragraphes d'une cellule DOCX.
+     * @param cell cellule du document Word
+     * @return texte des paragraphes séparés par des retours de ligne
+     */
     private static String cellText(XWPFTableCell cell) {
         return cell.getParagraphs().stream().map(XWPFParagraph::getText)
                 .reduce((first, second) -> first + "\n" + second).orElse("");
     }
 
-    /** Conserve les retours de ligne des indicateurs en supprimant les lignes vides. */
+    /**
+     * Conserve les retours de ligne des indicateurs en supprimant les lignes vides.
+     * @param value texte à normaliser
+     * @return lignes non vides élaguées et séparées par des retours de ligne
+     */
     private static String normalizeLines(String value) {
         return value.lines().map(String::trim).filter(line -> !line.isEmpty())
                 .reduce((first, second) -> first + "\n" + second).orElse("");
     }
 
-    /** Construit une erreur explicite pour tout document qui ne peut pas être importé. */
+    /**
+     * Construit une erreur explicite pour tout document qui ne peut pas être importé.
+     * @param message description du problème d'importation
+     * @return exception portant le message fourni
+     */
     private static IllegalArgumentException invalid(String message) {
         return new IllegalArgumentException(message);
     }

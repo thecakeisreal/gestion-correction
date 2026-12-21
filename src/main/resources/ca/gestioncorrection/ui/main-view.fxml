@@ -1,65 +1,74 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <?import javafx.geometry.Insets?>
 <?import javafx.scene.control.*?>
-<?import javafx.scene.image.Image?>
-<?import javafx.scene.image.ImageView?>
 <?import javafx.scene.layout.*?>
 
 <!-- Fenêtre principale et vues incluses ; les sélections hiérarchiques pilotent les onglets.
      @author AI -->
 <BorderPane xmlns:fx="http://javafx.com/fxml/1" fx:controller="ca.gestioncorrection.ui.MainController" stylesheets="@application.css">
-    <padding><Insets top="16" right="16" bottom="12" left="16"/></padding>
     <top>
-        <VBox spacing="9" styleClass="app-header">
-            <HBox alignment="CENTER_LEFT" spacing="10">
-                <ImageView fitWidth="40" fitHeight="40" preserveRatio="true">
-                    <image><Image url="@gestion-correction-icon.png"/></image>
-                </ImageView>
-                <Label text="Organisation : session → cours → évaluation" styleClass="app-title"/>
-            </HBox>
-            <MenuBar>
+        <VBox styleClass="app-header">
+            <!-- Trois menus : hiérarchie des évaluations, gestion de l'application et copies. -->
+            <MenuBar fx:id="mainMenuBar" useSystemMenuBar="false">
                 <menus>
-                    <Menu text="Session">
+                    <Menu text="Évaluations">
                         <items>
                             <MenuItem fx:id="addSessionButton" id="addSessionButton" text="Ajouter une session" onAction="#addSession"/>
                             <MenuItem fx:id="editSessionButton" id="editSessionButton" text="Modifier la session" onAction="#editSession"/>
-                        </items>
-                    </Menu>
-                    <Menu text="Cours">
-                        <items>
+                            <SeparatorMenuItem/>
                             <MenuItem fx:id="addCourseButton" id="addCourseButton" text="Ajouter un cours" onAction="#addCourse"/>
                             <MenuItem fx:id="editCourseButton" id="editCourseButton" text="Modifier le cours" onAction="#editCourse"/>
-                        </items>
-                    </Menu>
-                    <Menu text="Évaluation">
-                        <items>
+                            <SeparatorMenuItem/>
                             <MenuItem fx:id="addEvaluationButton" id="addEvaluationButton" text="Ajouter une évaluation" onAction="#addEvaluation"/>
                             <MenuItem fx:id="editEvaluationButton" id="editEvaluationButton" text="Modifier l'évaluation" onAction="#editEvaluation"/>
+                        </items>
+                    </Menu>
+                    <Menu text="Gestion">
+                        <items>
+                            <MenuItem fx:id="editPathsButton" id="editPathsButton" text="Dossiers de l'évaluation" onAction="#editPaths"/>
+                            <SeparatorMenuItem/>
+                            <MenuItem id="exportKeyButton" text="Exporter la clé" onAction="#exportKey"/>
+                            <MenuItem id="restoreKeyButton" text="Restaurer la clé" onAction="#restoreKey"/>
+                        </items>
+                    </Menu>
+                    <Menu fx:id="copiesMenu" text="Copies">
+                        <items>
                             <SeparatorMenuItem/>
                             <MenuItem fx:id="assignedCopiesButton" id="assignedCopiesButton"
                                       text="Rechercher les copies par commentaire ou bloc"
                                       onAction="#showAssignedCopies"/>
-                            <MenuItem fx:id="editPathsButton" id="editPathsButton" text="Dossiers" onAction="#editPaths"/>
                         </items>
                     </Menu>
                 </menus>
             </MenuBar>
-            <FlowPane hgap="6" vgap="6">
-                <ComboBox fx:id="sessions" promptText="Session" prefWidth="160"/>
-                <ComboBox fx:id="courses" promptText="Cours" prefWidth="160"/>
-                <ComboBox fx:id="evaluations" promptText="Évaluation" prefWidth="180"/>
+            <FlowPane hgap="6" vgap="6" styleClass="selector-bar">
+                <ComboBox fx:id="sessions" promptText="Session" accessibleText="Session" prefWidth="300"/>
+                <ComboBox fx:id="courses" promptText="Cours" accessibleText="Cours" prefWidth="300"/>
+                <ComboBox fx:id="evaluations" promptText="Évaluation" accessibleText="Évaluation" prefWidth="300"/>
             </FlowPane>
         </VBox>
     </top>
     <center>
         <TabPane fx:id="mainTabs" tabClosingPolicy="UNAVAILABLE">
+            <BorderPane.margin><Insets right="16" left="16"/></BorderPane.margin>
             <tabs>
                 <Tab text="Grille"><content><fx:include fx:id="gridView" source="grid-view.fxml"/></content></Tab>
-                <Tab fx:id="copiesTab" text="Copies"><content><fx:include fx:id="copiesView" source="copies-view.fxml"/></content></Tab>
+                <Tab fx:id="copiesTab" text="Copies">
+                    <content>
+                        <VBox>
+                            <fx:include fx:id="copiesView" source="copies-view.fxml"/>
+                            <fx:include fx:id="summaryView" source="summary-view.fxml" VBox.vgrow="ALWAYS"/>
+                        </VBox>
+                    </content>
+                </Tab>
                 <Tab text="Correction et export"><content><fx:include fx:id="gradingView" source="grading-view.fxml"/></content></Tab>
-                <Tab text="Résumé"><content><fx:include fx:id="summaryView" source="summary-view.fxml"/></content></Tab>
+                <Tab fx:id="statisticsTab" text="Statistiques"><content><fx:include fx:id="statisticsView" source="statistics-view.fxml"/></content></Tab>
             </tabs>
         </TabPane>
     </center>
-    <bottom><Label fx:id="status" styleClass="status-bar" maxWidth="Infinity" text="Sélectionnez ou créez une évaluation."/></bottom>
+    <bottom>
+        <Label fx:id="status" styleClass="status-bar" maxWidth="Infinity" text="Sélectionnez ou créez une évaluation.">
+            <BorderPane.margin><Insets top="8" right="16" bottom="12" left="16"/></BorderPane.margin>
+        </Label>
+    </bottom>
 </BorderPane>

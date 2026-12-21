@@ -25,15 +25,29 @@ import java.util.stream.Stream;
  * @author AI
  */
 public final class CopyFileService {
+    /** Préfixe des noms de dossiers anonymisés. */
     private static final String ANONYMOUS_PREFIX = "Copie-";
+    /** Caractères utilisés pour construire les alias. */
     private static final char[] ALIAS_CHARACTERS = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".toCharArray();
+    /** Générateur utilisé pour choisir les caractères des alias. */
     private static final SecureRandom ALIAS_RANDOM = new SecureRandom();
+    /** Numéro d'élève éventuellement placé entre parenthèses à la fin du nom. */
     private static final Pattern STUDENT_NUMBER_SUFFIX = Pattern.compile("^(.*?)\\s*\\(([^()]*)\\)$");
 
-    /** Associe les chemins originaux et anonymisés pour permettre une restauration exacte. */
+    /**
+     * Associe les chemins originaux et anonymisés pour permettre une restauration exacte.
+     * @param original chemin avant anonymisation
+     * @param anonymised chemin après anonymisation
+     */
     private record FileRename(Path original, Path anonymised) {}
 
-    /** Instantané vérifié avant l'aplatissement confirmé par l'utilisateur. */
+    /**
+     * Instantané vérifié avant l'aplatissement confirmé par l'utilisateur.
+     * @param copy dossier racine de la copie
+     * @param selected sous-dossier à conserver
+     * @param snapshot contenu observé lors de la préparation
+     * @author AI
+     */
     public record FlattenPlan(Path copy, Path selected, List<Path> snapshot) {
         /** Protège l'instantané contre les modifications depuis l'appelant. */
         public FlattenPlan {
@@ -43,15 +57,28 @@ public final class CopyFileService {
 
     /** Formats de nommage utilisés pour associer les noms de dossier aux champs de l'étudiant. */
     public enum StudentNameFormat {
+        /** Prénom et nom suivis du numéro étudiant entre parenthèses. */
         FIRST_LAST_WITH_DA("Prénom Nom (DA)", true, false),
+        /** Nom et prénom séparés par une virgule, suivis du numéro étudiant. */
         LAST_FIRST_WITH_DA("Nom, Prénom (DA)", true, true),
+        /** Prénom suivi du nom, sans numéro étudiant. */
         FIRST_LAST("Prénom Nom", false, false),
+        /** Nom et prénom séparés par une virgule, sans numéro étudiant. */
         LAST_FIRST("Nom, Prénom", false, true);
 
+        /** Libellé présenté à l'utilisateur. */
         private final String label;
+        /** Indique si un numéro d'élève est attendu. */
         private final boolean withDa;
+        /** Indique si le nom et le prénom sont séparés par une virgule. */
         private final boolean commaSeparated;
 
+        /**
+         * Définit un format d'identité pour l'importation.
+         * @param label libellé affiché
+         * @param withDa indique si le numéro d'élève est requis
+         * @param commaSeparated indique si les noms sont séparés par une virgule
+         */
         StudentNameFormat(String label, boolean withDa, boolean commaSeparated) {
             this.label = label;
             this.withDa = withDa;
@@ -64,6 +91,7 @@ public final class CopyFileService {
         }
     }
 
+    /** Base conservant les copies et leurs noms. */
     private final Database db;
     /**
      * Initialise le service avec la base contenant les copies.
@@ -123,6 +151,13 @@ public final class CopyFileService {
         scanFolders(evaluation, root, folderName -> studentIdentity(folderName, format));
     }
 
+    /**
+     * Importe les sous-dossiers absents de l'évaluation en analysant leurs noms.
+     * @param evaluation identifiant de l'évaluation
+     * @param root dossier contenant les copies
+     * @param identityParser analyseur d'identité appliqué aux noms de dossiers
+     * @throws Exception si la lecture des dossiers ou l'enregistrement en base échoue
+     */
     private void scanFolders(long evaluation, Path root, Function<String, StudentIdentity> identityParser)
             throws Exception {
         try (Stream<Path> stream = Files.list(root)) {
@@ -141,7 +176,12 @@ public final class CopyFileService {
         }
     }
 
-    /** Champs identifiants extraits du nom d'un dossier de copie. */
+    /**
+     * Champs identifiants extraits du nom d'un dossier de copie.
+     * @param nom nom de famille de l'élève
+     * @param prenom prénom de l'élève
+     * @param da numéro d'élève extrait du nom du dossier
+     */
     private record StudentIdentity(String nom, String prenom, String da) {}
 
     /**
@@ -173,6 +213,12 @@ public final class CopyFileService {
                 : new StudentIdentity(parts[1].trim(), parts[0].trim(), da);
     }
 
+    /**
+     * Extrait une identité d'un nom de dossier selon le format choisi.
+     * @param folderName nom du dossier importé
+     * @param format format de nom attendu
+     * @return identité détectée, ou champs vides si le format n'est pas reconnu
+     */
     private static StudentIdentity studentIdentity(String folderName, StudentNameFormat format) {
         String identity = folderName.trim();
         String da = "";
@@ -204,12 +250,38 @@ public final class CopyFileService {
                 names[0], da);
     }
 
+    /**
+     * Crée une identité sans champs reconnus.
+     * @return identité dont le nom, le prénom et le numéro sont vides
+     */
     private static StudentIdentity emptyIdentity() {
         return new StudentIdentity("", "", "");
     }
 
-    /** Crée un dossier de copie vide et son entrée de base de données. */
+    /**
+     * Crée un dossier de copie vide et son entrée de base de données.
+     * @param evaluation identifiant de l'évaluation
+     * @param root dossier contenant les copies
+     * @param nom nom de famille
+     * @param prenom prénom
+     * @return identifiant de la copie créée
+     * @throws Exception si la création du dossier ou l'enregistrement échoue
+     */
     public long createEmptyCopy(long evaluation, Path root, String nom, String prenom) throws Exception {
+        return createEmptyCopy(evaluation, root, nom, prenom, "");
+    }
+
+    /**
+     * Crée une copie physique en enregistrant aussi le numéro de DA facultatif.
+     * @param evaluation identifiant de l'évaluation
+     * @param root dossier contenant les copies
+     * @param nom nom de famille
+     * @param prenom prénom
+     * @param da numéro étudiant facultatif
+     * @return identifiant de la copie créée
+     * @throws Exception si la création du dossier ou l'enregistrement échoue
+     */
+    public long createEmptyCopy(long evaluation, Path root, String nom, String prenom, String da) throws Exception {
         String studentName = requiredStudentName(nom, "nom");
         String studentFirstName = requiredStudentName(prenom, "prénom");
         String folderName = copyFolderName(studentName, studentFirstName);
@@ -217,8 +289,8 @@ public final class CopyFileService {
         Path folder = child(copiesRoot, folderName);
         Files.createDirectory(folder);
         try {
-            return db.insert("INSERT INTO copie(evaluation_id,dossier,original,nom,prenom) VALUES(?,?,?,?,?)",
-                    evaluation, folderName, folderName, studentName, studentFirstName);
+            return db.insert("INSERT INTO copie(evaluation_id,dossier,original,nom,prenom,da) VALUES(?,?,?,?,?,?)",
+                    evaluation, folderName, folderName, studentName, studentFirstName, da.trim());
         } catch (Exception failure) {
             try {
                 Files.delete(folder);
@@ -229,16 +301,83 @@ public final class CopyFileService {
         }
     }
 
-    /** Enregistre une copie vide sans créer de dossier physique. */
+    /**
+     * Enregistre une copie vide sans créer de dossier physique.
+     * @param evaluation identifiant de l'évaluation
+     * @param nom nom de famille
+     * @param prenom prénom
+     * @return identifiant de la copie créée
+     * @throws Exception si la validation ou l'enregistrement échoue
+     */
     public long createEmptyCopyWithoutFolder(long evaluation, String nom, String prenom) throws Exception {
+        return createEmptyCopyWithoutFolder(evaluation, nom, prenom, "");
+    }
+
+    /**
+     * Enregistre une copie sans dossier avec son numéro de DA facultatif.
+     * @param evaluation identifiant de l'évaluation
+     * @param nom nom de famille
+     * @param prenom prénom
+     * @param da numéro étudiant facultatif
+     * @return identifiant de la copie créée
+     * @throws Exception si la validation ou l'enregistrement échoue
+     */
+    public long createEmptyCopyWithoutFolder(long evaluation, String nom, String prenom, String da) throws Exception {
         String studentName = requiredStudentName(nom, "nom");
         String studentFirstName = requiredStudentName(prenom, "prénom");
         String folderName = copyFolderName(studentName, studentFirstName);
-        return db.insert("INSERT INTO copie(evaluation_id,dossier,original,nom,prenom) VALUES(?,?,?,?,?)",
-                evaluation, folderName, folderName, studentName, studentFirstName);
+        return db.insert("INSERT INTO copie(evaluation_id,dossier,original,nom,prenom,da) VALUES(?,?,?,?,?,?)",
+                evaluation, folderName, folderName, studentName, studentFirstName, da.trim());
     }
 
-    /** Exige un nom d'élève non vide et le normalise pour les données persistées. */
+    /**
+     * Crée un dossier vide pour une équipe et enregistre son nom comme unique identité.
+     * @param evaluation identifiant de l'évaluation
+     * @param root dossier contenant les copies
+     * @param name nom de l'équipe
+     * @return identifiant de la copie créée
+     * @throws Exception si la création du dossier ou l'enregistrement échoue
+     */
+    public long createEmptyTeamCopy(long evaluation, Path root, String name) throws Exception {
+        String teamName = teamFolderName(name);
+        Path copiesRoot = directory(root.toString());
+        Path folder = child(copiesRoot, teamName);
+        Files.createDirectory(folder);
+        try {
+            return db.insert(
+                    "INSERT INTO copie(evaluation_id,dossier,original,nom,association_type) VALUES(?,?,?,?,?)",
+                    evaluation, teamName, teamName, teamName, "EQUIPE");
+        } catch (Exception failure) {
+            try {
+                Files.delete(folder);
+            } catch (IOException cleanupFailure) {
+                failure.addSuppressed(cleanupFailure);
+            }
+            throw failure;
+        }
+    }
+
+    /**
+     * Enregistre une copie vide d'équipe sans créer de dossier physique.
+     * @param evaluation identifiant de l'évaluation
+     * @param name nom de l'équipe
+     * @return identifiant de la copie créée
+     * @throws Exception si la validation ou l'enregistrement échoue
+     */
+    public long createEmptyTeamCopyWithoutFolder(long evaluation, String name) throws Exception {
+        String teamName = teamFolderName(name);
+        return db.insert(
+                "INSERT INTO copie(evaluation_id,dossier,original,nom,association_type) VALUES(?,?,?,?,?)",
+                evaluation, teamName, teamName, teamName, "EQUIPE");
+    }
+
+    /**
+     * Exige un nom d'élève non vide et le normalise pour les données persistées.
+     * @param value nom ou prénom à vérifier
+     * @param field description du champ
+     * @return valeur sans espaces aux extrémités
+     * @throws IllegalArgumentException si la valeur est absente ou vide
+     */
     private static String requiredStudentName(String value, String field) {
         if (value == null || value.isBlank()) {
             throw new IllegalArgumentException("Le nom et le prénom sont obligatoires.");
@@ -246,13 +385,43 @@ public final class CopyFileService {
         return value.trim();
     }
 
-    /** Construit un nom de dossier valide sans créer le dossier correspondant. */
+    /**
+     * Construit un nom de dossier valide sans créer le dossier correspondant.
+     * @param nom nom de famille de l'élève
+     * @param prenom prénom de l'élève
+     * @return nom de dossier au format « nom, prénom »
+     */
     private static String copyFolderName(String nom, String prenom) {
         String folderName = nom + ", " + prenom;
+        return validFolderName(folderName,
+                "Le nom ou le prénom contient un caractère interdit dans un nom de dossier Windows.");
+    }
+
+    /**
+     * Normalise le nom d'équipe et vérifie qu'il peut aussi nommer un dossier sous Windows.
+     * @param name nom d'équipe à vérifier
+     * @return nom sans espaces aux extrémités
+     * @throws IllegalArgumentException si le nom est vide ou invalide pour un dossier
+     */
+    private static String teamFolderName(String name) {
+        if (name == null || name.isBlank()) {
+            throw new IllegalArgumentException("Le nom de l'équipe est obligatoire.");
+        }
+        return validFolderName(name.trim(),
+                "Le nom de l'équipe contient un caractère interdit dans un nom de dossier Windows.");
+    }
+
+    /**
+     * Applique les restrictions Windows communes aux noms de dossiers de copie.
+     * @param folderName nom de dossier à valider
+     * @param errorMessage message à utiliser si le nom du dossier est invalide
+     * @return nom de dossier validé
+     * @throws IllegalArgumentException si le nom contient des caractères interdits
+     */
+    private static String validFolderName(String folderName, String errorMessage) {
         if (folderName.matches(".*[<>:\"/\\\\|?*\\p{Cntrl}].*") || folderName.endsWith(".")
                 || folderName.endsWith(" ")) {
-            throw new IllegalArgumentException(
-                    "Le nom ou le prénom contient un caractère interdit dans un nom de dossier Windows.");
+            throw new IllegalArgumentException(errorMessage);
         }
         return folderName;
     }
@@ -335,7 +504,12 @@ public final class CopyFileService {
         }
     }
 
-    /** Génère un alias court, réservé en base et sur le système de fichiers. */
+    /**
+     * Génère un alias court, libre en base et sur le système de fichiers.
+     * @param root dossier contenant les copies
+     * @return nom anonymisé disponible
+     * @throws Exception si la vérification échoue ou si aucun alias n'est trouvé
+     */
     private String uniqueAnonymousName(Path root) throws Exception {
         for (int attempt = 0; attempt < 256; attempt++) {
             StringBuilder alias = new StringBuilder(4);
@@ -351,7 +525,15 @@ public final class CopyFileService {
         throw new IOException("Impossible de générer un alias anonyme unique après plusieurs tentatives.");
     }
 
-    /** Prépare les changements de nom de fichiers sans toucher au disque. */
+    /**
+     * Prépare les changements de nom de fichiers sans toucher au disque.
+     * @param copy dossier racine de la copie
+     * @param nom nom de famille de l'élève
+     * @param prenom prénom de l'élève
+     * @param anonymousName nom anonymisé attribué à la copie
+     * @return renommages prévus, exprimés relativement à la copie
+     * @throws IOException si le parcours échoue ou si une destination est en conflit
+     */
     private static List<FileRename> planFileRenames(Path copy, String nom, String prenom, String anonymousName)
             throws IOException {
         Pattern namePattern = studentNamePattern(nom, prenom);
@@ -375,7 +557,12 @@ public final class CopyFileService {
         return List.copyOf(renames);
     }
 
-    /** Reconnaît le nom complet ou chaque nom/prénom isolé, sans remplacer des sous-chaînes. */
+    /**
+     * Reconnaît le nom complet ou chaque nom/prénom isolé, sans remplacer des sous-chaînes.
+     * @param nom nom de famille de l'élève
+     * @param prenom prénom de l'élève
+     * @return motif de recherche, ou {@code null} si les deux noms sont vides
+     */
     private static Pattern studentNamePattern(String nom, String prenom) {
         List<String> alternatives = new ArrayList<>();
         if (!nom.isBlank() && !prenom.isBlank()) {
@@ -390,7 +577,13 @@ public final class CopyFileService {
                 + ")(?![\\p{L}\\p{N}])");
     }
 
-    /** Refuse les sources absentes, les liens symboliques et les destinations déjà occupées. */
+    /**
+     * Refuse les sources absentes, les liens symboliques et les destinations déjà occupées.
+     * @param copy dossier racine de la copie
+     * @param renames changements de noms de fichiers prévus
+     * @param anonymise indique s'il s'agit d'une anonymisation plutôt que d'une restauration
+     * @throws IOException si un chemin est invalide ou si un renommage est impossible
+     */
     private static void validateFileRenames(Path copy, List<FileRename> renames, boolean anonymise)
             throws IOException {
         Set<Path> destinations = new HashSet<>();
@@ -406,7 +599,13 @@ public final class CopyFileService {
         }
     }
 
-    /** Résout un chemin de fichier enregistré en base sans autoriser de traversée ni de lien symbolique. */
+    /**
+     * Résout un chemin de fichier enregistré en base sans autoriser de traversée ni de lien symbolique.
+     * @param root dossier racine de la copie
+     * @param relative chemin relatif du fichier enregistré
+     * @return chemin absolu normalisé dans la copie
+     * @throws IOException si le chemin est invalide, inaccessible ou traverse un lien symbolique
+     */
     private static Path resolveFile(Path root, Path relative) throws IOException {
         Path copy = root.toAbsolutePath().normalize();
         if (relative.isAbsolute() || !relative.equals(relative.normalize())) {
@@ -574,6 +773,11 @@ public final class CopyFileService {
         for (FlattenPlan plan : plans) flatten(plan);
     }
 
+    /**
+     * Vérifie que le contenu de la copie correspond toujours à l'aperçu.
+     * @param plan aperçu à vérifier
+     * @throws IOException si la copie est inaccessible ou a changé depuis l'aperçu
+     */
     private static void validateFlattenPlan(FlattenPlan plan) throws IOException {
         Path copy = plan.copy();
         if (!Files.isDirectory(copy, LinkOption.NOFOLLOW_LINKS)) throw new IOException("Dossier de copie inaccessible : " + copy);
@@ -587,13 +791,23 @@ public final class CopyFileService {
         }
     }
 
+    /**
+     * Énumère les entrées immédiates d'un dossier.
+     * @param directory dossier à parcourir
+     * @return chemins des entrées
+     * @throws IOException si le dossier ne peut pas être lu
+     */
     private static List<Path> list(Path directory) throws IOException {
         try (Stream<Path> entries = Files.list(directory)) {
             return entries.toList();
         }
     }
 
-    /** Supprime un arbre temporaire sans suivre les liens symboliques qu'il pourrait contenir. */
+    /**
+     * Supprime un arbre temporaire sans suivre les liens symboliques qu'il pourrait contenir.
+     * @param directory dossier racine de l'arbre à supprimer
+     * @throws IOException si le parcours ou la suppression échoue
+     */
     private static void deleteTree(Path directory) throws IOException {
         try (Stream<Path> entries = Files.walk(directory)) {
             for (Path entry : entries.sorted(Comparator.reverseOrder()).toList()) Files.delete(entry);

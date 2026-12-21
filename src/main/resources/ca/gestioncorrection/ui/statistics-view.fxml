@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<?import javafx.geometry.Insets?>
+<?import javafx.scene.control.*?>
+<?import javafx.scene.layout.*?>
+
+<!-- Statistiques de l'évaluation sélectionnée ; les méthodes de calcul sont dans les infobulles.
+     @author AI -->
+<VBox spacing="8" xmlns:fx="http://javafx.com/fxml/1" fx:controller="ca.gestioncorrection.ui.StatisticsController">
+    <padding><Insets top="12" right="12" bottom="12" left="12"/></padding>
+    <Label fx:id="groupSize" text="0 copie(s)" styleClass="validation-hint"/>
+    <Label text="Moyennes" styleClass="section-title"/>
+    <TableView fx:id="averagesTable" accessibleText="Moyennes par critère ou indicateur" VBox.vgrow="ALWAYS">
+        <placeholder><Label text="Aucun critère ou indicateur"/></placeholder>
+        <columns>
+            <TableColumn fx:id="averageCriterion" text="Critère" prefWidth="300"/>
+            <TableColumn fx:id="averageIndicator" text="Indicateur" prefWidth="360"/>
+            <TableColumn fx:id="averageValue" text="Moyenne (points)" prefWidth="180"/>
+            <TableColumn fx:id="averageCount" text="Notes saisies" prefWidth="130"/>
+        </columns>
+    </TableView>
+    <Label text="Commentaires fréquents" styleClass="section-title"/>
+    <TableView fx:id="commentsTable" accessibleText="Commentaires fréquents" VBox.vgrow="ALWAYS">
+        <placeholder><Label text="Aucun commentaire pour plus de 20 % du groupe"/></placeholder>
+        <columns>
+            <TableColumn fx:id="commentCriterion" text="Critère" prefWidth="300"/>
+            <TableColumn fx:id="commentText" text="Commentaire" prefWidth="560"/>
+            <TableColumn fx:id="commentPercentage" text="Fréquence" prefWidth="160"/>
+        </columns>
+    </TableView>
+</VBox>

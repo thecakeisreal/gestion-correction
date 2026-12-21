@@ -1,0 +1,20 @@
+#!/bin/sh
+set -eu
+
+# Le paquet s'exécute en root ; le coffre doit appartenir à la session graphique.
+user=$(/usr/bin/stat -f '%Su' /dev/console)
+if [ "$user" = root ] || [ "$user" = loginwindow ] || [ -z "$user" ]; then
+    echo "Une session utilisateur ouverte est nécessaire pour initialiser le trousseau." >&2
+    exit 1
+fi
+uid=$(/usr/bin/id -u "$user")
+app="${3}INSTALL_LOCATION"
+launcher="$app/Contents/MacOS/gestion-correction"
+if [ ! -x "$launcher" ]; then
+    echo "Le lanceur installé est introuvable : $launcher" >&2
+    exit 1
+fi
+/usr/sbin/chown root:wheel "$app"
+/bin/chmod a+rX "$app"
+/bin/chmod +r "${3}APP_LOCATION/"*.jar
+/bin/launchctl asuser "$uid" /usr/bin/sudo -H -u "$user" "$launcher" --initialize-installed-key

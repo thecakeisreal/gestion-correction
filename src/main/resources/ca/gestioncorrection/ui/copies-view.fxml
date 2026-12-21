@@ -3,43 +3,33 @@
 <?import javafx.scene.control.*?>
 <?import javafx.scene.layout.*?>
 
-<!-- Liste des copies et opérations explicites sur leurs dossiers.
+<!-- Commandes sur les copies et leurs dossiers.
      @author AI -->
-<HBox spacing="10" xmlns:fx="http://javafx.com/fxml/1" fx:controller="ca.gestioncorrection.ui.CopiesController">
-    <padding><Insets top="12" bottom="12"/></padding>
-    <VBox spacing="6" minWidth="200" HBox.hgrow="ALWAYS" styleClass="content-card">
-        <Label text="Copies — sélectionnez une copie pour la correction" styleClass="section-title" wrapText="true"/>
-        <MenuBar>
-            <menus>
-                <Menu text="Copie sélectionnée">
-                    <items>
-                        <MenuItem fx:id="addCopyButton" id="addCopyButton" text="Ajouter une copie vide" onAction="#addCopy"/>
-                        <MenuItem fx:id="editStudentButton" id="editStudentButton" text="Associer nom et prénom" onAction="#editStudent"/>
-                        <SeparatorMenuItem/>
-                        <MenuItem fx:id="deleteCopyButton" id="deleteCopyButton" text="Supprimer la copie" onAction="#deleteCopy"/>
-                        <MenuItem fx:id="anonymiseButton" id="anonymiseButton" text="Anonymiser" onAction="#anonymise"/>
-                        <MenuItem fx:id="deanonymiseButton" id="deanonymiseButton" text="Désanonymiser" onAction="#deanonymise"/>
-                        <SeparatorMenuItem/>
-                        <MenuItem fx:id="exportCopyButton" id="exportCopyButton" text="Exporter cette copie" onAction="#exportCopy"/>
-                    </items>
-                </Menu>
-                <Menu text="Toutes les copies">
-                    <items>
-                        <MenuItem fx:id="deleteAllCopiesButton" id="deleteAllCopiesButton" text="Supprimer toutes les copies" onAction="#deleteAllCopies"/>
-                        <MenuItem fx:id="anonymiseAllButton" id="anonymiseAllButton" text="Tout anonymiser" onAction="#anonymiseAll"/>
-                        <MenuItem fx:id="deanonymiseAllButton" id="deanonymiseAllButton" text="Tout désanonymiser" onAction="#deanonymiseAll"/>
-                        <MenuItem fx:id="flattenButton" id="flattenButton" text="Aperçu et aplatir toutes les copies" onAction="#flatten"/>
-                        <SeparatorMenuItem/>
-                        <MenuItem fx:id="exportAllButton" id="exportAllButton" text="Exporter toutes les copies" onAction="#exportAll"/>
-                    </items>
-                </Menu>
-            </menus>
-        </MenuBar>
-        <ListView fx:id="copies" VBox.vgrow="ALWAYS"><placeholder><Label text="Aucun élément"/></placeholder></ListView>
+<VBox spacing="6" xmlns:fx="http://javafx.com/fxml/1" fx:controller="ca.gestioncorrection.ui.CopiesController">
+    <fx:define>
+        <!-- Conteneur temporaire : les éléments sont déplacés dans le menu « Copies » de la fenêtre principale. -->
+        <Menu fx:id="copyCommands">
+            <items>
+                <MenuItem fx:id="addCopyButton" id="addCopyButton" text="Ajouter une copie vide" onAction="#addCopy"/>
+                <MenuItem fx:id="addStudentsMenuItem" id="addStudentsMenuItem" text="Ajouter des élèves en série" onAction="#addStudents"/>
+                <SeparatorMenuItem/>
+                <MenuItem fx:id="editAssociationButton" id="editAssociationButton" text="Associer la copie à une personne ou une équipe" onAction="#editAssociation"/>
+                <MenuItem fx:id="anonymiseButton" id="anonymiseButton" text="Anonymiser la copie" onAction="#anonymise"/>
+                <MenuItem fx:id="deanonymiseButton" id="deanonymiseButton" text="Désanonymiser la copie" onAction="#deanonymise"/>
+                <MenuItem fx:id="exportCopyButton" id="exportCopyButton" text="Exporter la copie" onAction="#exportCopy"/>
+                <MenuItem fx:id="deleteCopyButton" id="deleteCopyButton" text="Supprimer la copie" onAction="#deleteCopy"/>
+                <SeparatorMenuItem/>
+                <MenuItem fx:id="anonymiseAllButton" id="anonymiseAllButton" text="Anonymiser toutes les copies" onAction="#anonymiseAll"/>
+                <MenuItem fx:id="deanonymiseAllButton" id="deanonymiseAllButton" text="Désanonymiser toutes les copies" onAction="#deanonymiseAll"/>
+                <MenuItem fx:id="flattenButton" id="flattenButton" text="Aperçu et aplatir toutes les copies" onAction="#flatten"/>
+                <MenuItem fx:id="exportAllButton" id="exportAllButton" text="Exporter toutes les copies" onAction="#exportAll"/>
+                <MenuItem fx:id="deleteAllCopiesButton" id="deleteAllCopiesButton" text="Supprimer toutes les copies" onAction="#deleteAllCopies"/>
+            </items>
+        </Menu>
+    </fx:define>
+    <padding><Insets top="12" right="12" left="12"/></padding>
+    <HBox spacing="8" alignment="CENTER_LEFT">
+        <Button fx:id="addStudentsButton" text="Ajouter des élèves en série" onAction="#addStudents" styleClass="primary-action"/>
         <Button fx:id="scanButton" text="Importer les dossiers" onAction="#scan"/>
-        <Label fx:id="exportHint" styleClass="validation-hint" wrapText="true"
-               text="Pour exporter, configurez le dossier. Les copies sans association complète utiliseront le nom de leur dossier."/>
-        <Label fx:id="sourceHint" styleClass="validation-hint" wrapText="true"
-               text="Une copie vide peut être ajoutée sans dossier configuré. Le dossier sert à importer ou gérer les fichiers de copies."/>
-    </VBox>
-</HBox>
+    </HBox>
+</VBox>

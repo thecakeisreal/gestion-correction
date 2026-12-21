@@ -3,12 +3,16 @@ package ca.gestioncorrection.ui;
 import ca.gestioncorrection.persistence.Database;
 import javafx.beans.binding.Bindings;
 import javafx.beans.binding.BooleanBinding;
+import javafx.css.PseudoClass;
 import javafx.fxml.FXML;
+import javafx.geometry.Pos;
 import javafx.scene.Node;
 import javafx.scene.control.Button;
 import javafx.scene.control.ButtonType;
 import javafx.scene.control.CheckBox;
+import javafx.scene.control.ChoiceDialog;
 import javafx.scene.control.ComboBox;
+import javafx.scene.control.ContentDisplay;
 import javafx.scene.control.Dialog;
 import javafx.scene.control.ListCell;
 import javafx.scene.control.ListView;
@@ -21,6 +25,8 @@ import javafx.scene.input.MouseButton;
 import javafx.scene.input.MouseEvent;
 import javafx.scene.layout.FlowPane;
 import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
+import javafx.scene.layout.Region;
 import javafx.scene.layout.VBox;
 import javafx.stage.Stage;
 
@@ -40,42 +46,77 @@ import java.util.Optional;
  * @author AI
  */
 public class GradingController extends ViewSupport {
+    /** Sélecteur de la copie en cours de correction. */
     @FXML private ComboBox<Row> gradingCopy;
+    /** Liste des critères à corriger. */
     @FXML private ListView<Row> gradingCriteria;
+    /** Liste des indicateurs du critère sélectionné. */
     @FXML private ListView<Row> gradingIndicators;
+    /** Liste des séries de l'indicateur sélectionné. */
     @FXML private ListView<Row> gradingSeries;
+    /** Liste des blocs de la série sélectionnée. */
     @FXML private ListView<Row> gradingBlocks;
+    /** Commande de sélection de la série précédente. */
     @FXML private Button previousSeriesButton;
+    /** Commande de sélection de la série suivante. */
     @FXML private Button nextSeriesButton;
+    /** Liste des commentaires visibles du critère. */
     @FXML private ListView<Row> comments;
+    /** Liste des commentaires masqués du critère. */
+    @FXML private ListView<Row> hiddenComments;
+    /** Liste des déductions de l'évaluation. */
     @FXML private ListView<Row> deductions;
+    /** Conteneur des commandes de déduction. */
     @FXML private VBox deductionsPane;
+    /** Conteneur de la saisie des points du critère. */
     @FXML private VBox criterionPointsPane;
+    /** Conteneur des champs de points par indicateur. */
     @FXML private VBox indicatorPointsContainer;
+    /** Champ de saisie des points du critère. */
     @FXML private TextField criterionPoints;
+    /** Commande de correction maximale rapide. */
     @FXML private Button quickCorrectionButton;
+    /** Conteneur des boutons de saisie rapide des points. */
     @FXML private FlowPane quickPoints;
+    /** Message de validation des points du critère. */
     @FXML private Label criterionPointsHint;
+    /** Message de validation des points des indicateurs. */
     @FXML private Label indicatorPointsHint;
+    /** Affichage du total de la copie. */
     @FXML private Label copyTotal;
+    /** Case de signalement de plagiat. */
     @FXML private CheckBox plagiarismCheckBox;
+    /** Commande d'ajout d'un commentaire. */
     @FXML private Button addCommentButton;
-    @FXML private Button editCommentButton;
-    @FXML private Button deleteCommentButton;
-    @FXML private Button toggleCommentButton;
+    /** Commande de personnalisation de la perte d'un commentaire. */
     @FXML private Button overrideCommentButton;
-    @FXML private Button copyCommentButton;
+    /** Commande d'application de la note suggérée. */
+    @FXML private Button applySuggestionButton;
+    /** Affichage des points suggérés pour le critère. */
+    @FXML private Label suggestedPoints;
+    /** Commande d'ajout d'une déduction. */
     @FXML private Button addDeductionButton;
+    /** Commande de modification d'une déduction. */
     @FXML private Button editDeductionButton;
+    /** Commande de suppression d'une déduction. */
     @FXML private Button deleteDeductionButton;
+    /** Commande d'application ou de retrait d'une déduction. */
     @FXML private Button toggleDeductionButton;
+    /** Commande de personnalisation de la perte d'une déduction. */
     @FXML private Button overrideDeductionButton;
+    /** Commande d'ouverture des déductions. */
     @FXML private Button manageDeductionsButton;
+    /** Commande de sélection de la copie précédente. */
     @FXML private Button previousCopyButton;
+    /** Commande de sélection de la copie suivante. */
     @FXML private Button nextCopyButton;
+    /** Dialogue de gestion des déductions, lorsqu'il est ouvert. */
     private Dialog<Void> deductionsDialog;
+    /** Boutons de saisie rapide dont les libellés dépendent du critère. */
     private final List<Button> quickPointButtons = new ArrayList<>();
+    /** Champs de saisie des points indexés par identifiant d'indicateur. */
     private final Map<Long, TextField> indicatorPointFields = new LinkedHashMap<>();
+    /** Suspend les réactions aux changements de sélection pendant un chargement. */
     private boolean refreshing;
 
     /** Crée le contrôleur instancié par le chargeur FXML. */
@@ -85,11 +126,20 @@ public class GradingController extends ViewSupport {
     @Override
     void configure(MainController main, Database db, Stage stage) {
         super.configure(main, db, stage);
+        UiStyles.tooltip(gradingCriteria, "Jaune : points non saisis.");
+        UiStyles.tooltip(gradingBlocks, "Cliquez ou appuyez sur Entrée ou Espace pour retenir ou retirer; "
+                + "les blocs retenus sont colorés et marqués ✓.");
+        UiStyles.tooltip(comments, "Cochez un commentaire pour l'appliquer à la copie. "
+                + "Les boutons de la ligne permettent de le masquer, le copier, le déplacer, le modifier ou le supprimer.");
+        UiStyles.tooltip(hiddenComments, "Commentaires masqués, toujours liés aux copies.");
+        UiStyles.tooltip(applySuggestionButton, "Copier la pondération suggérée dans le champ de points.");
+        UiStyles.tooltip(manageDeductionsButton, "Les déductions forment une catégorie distincte.");
         wrapRows(gradingCriteria, row -> false, row -> number(row.data(), "points_entered") == 0);
         wrapRows(gradingIndicators);
         wrapRows(gradingSeries);
         wrapRows(gradingBlocks, row -> number(row.data(), "selected") != 0);
-        wrapRows(comments, row -> row.data().get("selected") != null);
+        commentRows(comments);
+        commentRows(hiddenComments);
         wrapRows(deductions, row -> row.data().get("selected") != null);
         BooleanBinding noEvaluation = main.evaluationProperty().isNull();
         BooleanBinding noCopy = gradingCopy.valueProperty().isNull();
@@ -107,15 +157,18 @@ public class GradingController extends ViewSupport {
         BooleanBinding indicatorMode = Bindings.createBooleanBinding(
                 () -> isIndicatorMode(gradingCriteria.getSelectionModel().getSelectedItem()),
                 gradingCriteria.getSelectionModel().selectedItemProperty());
-        BooleanBinding noComment = comments.getSelectionModel().selectedItemProperty().isNull();
+        BooleanBinding noComment = Bindings.createBooleanBinding(() -> selectedComment() == null,
+                comments.getSelectionModel().selectedItemProperty(),
+                hiddenComments.getSelectionModel().selectedItemProperty());
         BooleanBinding noDeduction = deductions.getSelectionModel().selectedItemProperty().isNull();
         BooleanBinding invalidCriterionPoints = Bindings.createBooleanBinding(
                 () -> !criterionPoints.getText().isBlank() && !validDecimal(criterionPoints.getText(), true),
                 criterionPoints.textProperty());
         BooleanBinding commentNotChosen = Bindings.createBooleanBinding(() -> {
-            Row comment = comments.getSelectionModel().getSelectedItem();
+            Row comment = selectedComment();
             return comment == null || comment.data().get("selected") == null;
-        }, comments.getSelectionModel().selectedItemProperty());
+        }, comments.getSelectionModel().selectedItemProperty(),
+                hiddenComments.getSelectionModel().selectedItemProperty());
         BooleanBinding deductionNotChosen = Bindings.createBooleanBinding(() -> {
             Row deduction = deductions.getSelectionModel().getSelectedItem();
             return deduction == null || deduction.data().get("selected") == null;
@@ -136,6 +189,7 @@ public class GradingController extends ViewSupport {
         previousSeriesButton.disableProperty().bind(noEvaluation.or(noCopy).or(noSeries).or(noPreviousSeries));
         nextSeriesButton.disableProperty().bind(noEvaluation.or(noCopy).or(noSeries).or(noNextSeries));
         comments.disableProperty().bind(noEvaluation.or(noCopy).or(noCriterion));
+        hiddenComments.disableProperty().bind(noEvaluation.or(noCopy).or(noCriterion));
         deductions.disableProperty().bind(noEvaluation.or(noCopy));
         criterionPoints.disableProperty().bind(noEvaluation.or(noCopy).or(noCriterion));
         quickPoints.disableProperty().bind(noEvaluation.or(noCopy).or(noCriterion));
@@ -148,11 +202,8 @@ public class GradingController extends ViewSupport {
         criterionPointsHint.visibleProperty().bind(invalidCriterionPoints);
         criterionPointsHint.managedProperty().bind(criterionPointsHint.visibleProperty());
         addCommentButton.disableProperty().bind(noEvaluation.or(noCopy).or(noCriterion));
-        editCommentButton.disableProperty().bind(noEvaluation.or(noCopy).or(noCriterion).or(noComment));
-        deleteCommentButton.disableProperty().bind(noEvaluation.or(noCopy).or(noCriterion).or(noComment));
-        toggleCommentButton.disableProperty().bind(noEvaluation.or(noCopy).or(noCriterion).or(noComment));
         overrideCommentButton.disableProperty().bind(noEvaluation.or(noCopy).or(noCriterion).or(noComment).or(commentNotChosen));
-        copyCommentButton.disableProperty().bind(noEvaluation.or(noCopy).or(noCriterion).or(noComment));
+        applySuggestionButton.disableProperty().bind(noEvaluation.or(noCopy).or(noCriterion));
         addDeductionButton.disableProperty().bind(noEvaluation.or(noCopy));
         editDeductionButton.disableProperty().bind(noEvaluation.or(noCopy).or(noDeduction));
         deleteDeductionButton.disableProperty().bind(noEvaluation.or(noCopy).or(noDeduction));
@@ -169,6 +220,7 @@ public class GradingController extends ViewSupport {
         });
         gradingCriteria.getSelectionModel().selectedItemProperty().addListener((observable, oldValue, newValue) -> {
             updateQuickPointButtons(newValue);
+            updateSuggestedPoints(newValue);
             if (!main.isLoading() && !refreshing) safe(this::loadIndicators);
         });
         gradingIndicators.getSelectionModel().selectedItemProperty().addListener((observable, oldValue, newValue) -> {
@@ -178,7 +230,24 @@ public class GradingController extends ViewSupport {
             if (!main.isLoading() && !refreshing) safe(this::loadBlocks);
         });
         gradingBlocks.setOnMouseClicked(this::handleBlockClick);
-        comments.setOnMouseClicked(this::handleCommentClick);
+        gradingBlocks.addEventFilter(javafx.scene.input.KeyEvent.KEY_PRESSED, event -> {
+            if ((event.getCode() == javafx.scene.input.KeyCode.ENTER
+                    || event.getCode() == javafx.scene.input.KeyCode.SPACE)
+                    && !event.isAltDown() && !event.isControlDown() && !event.isMetaDown()
+                    && !main.isLoading() && !refreshing) {
+                Row selected = gradingBlocks.getSelectionModel().getSelectedItem();
+                if (selected != null) {
+                    event.consume();
+                    safe(() -> toggleBlockSelection(selected));
+                }
+            }
+        });
+        comments.getSelectionModel().selectedItemProperty().addListener((observable, oldValue, newValue) -> {
+            if (newValue != null) hiddenComments.getSelectionModel().clearSelection();
+        });
+        hiddenComments.getSelectionModel().selectedItemProperty().addListener((observable, oldValue, newValue) -> {
+            if (newValue != null) comments.getSelectionModel().clearSelection();
+        });
         deductions.setOnMouseClicked(this::handleDeductionClick);
         for (int percentage = 100; percentage >= 0; percentage -= 10) {
             int selectedPercentage = percentage;
@@ -189,6 +258,7 @@ public class GradingController extends ViewSupport {
             quickPoints.getChildren().add(button);
         }
         updateQuickPointButtons(gradingCriteria.getSelectionModel().getSelectedItem());
+        updateSuggestedPoints(gradingCriteria.getSelectionModel().getSelectedItem());
         criterionPoints.textProperty().addListener((observable, oldValue, newValue) -> {
             if (refreshing || main.isLoading() || gradingCriteria.getSelectionModel().getSelectedItem() == null
                     || main.selectedCopy() == null) return;
@@ -196,7 +266,10 @@ public class GradingController extends ViewSupport {
         });
     }
 
-    /** Bascule le choix persistant quand l'utilisateur clique une cellule de bloc. */
+    /**
+     * Bascule le choix persistant quand l'utilisateur clique une cellule de bloc.
+     * @param event événement de souris à traiter
+     */
     private void handleBlockClick(MouseEvent event) {
         Row block = clickedRow(event);
         if (block != null) safe(() -> toggleBlockSelection(block));
@@ -207,6 +280,11 @@ public class GradingController extends ViewSupport {
     /** Recule à la série précédente ou, avant la première, au dernier indicateur précédent. */
     @FXML private void previousSeries() { safe(() -> moveSeries(-1)); }
 
+    /**
+     * Vérifie si une série est accessible dans la direction demandée.
+     * @param direction direction positive pour avancer, négative pour reculer
+     * @return {@code true} si une série adjacente existe
+     */
     private boolean hasAdjacentSeries(int direction) {
         int indicatorIndex = gradingIndicators.getSelectionModel().getSelectedIndex();
         int seriesIndex = gradingSeries.getSelectionModel().getSelectedIndex();
@@ -218,7 +296,10 @@ public class GradingController extends ViewSupport {
         return seriesIndex > 0 || indicatorIndex > 0;
     }
 
-    /** Déplace la sélection dans l'ordre des séries et des indicateurs, sans toucher au critère. */
+    /**
+     * Déplace la sélection dans l'ordre des séries et des indicateurs, sans toucher au critère.
+     * @param direction direction positive pour avancer, négative pour reculer
+     */
     private void moveSeries(int direction) {
         if (!hasAdjacentSeries(direction)) return;
         int indicatorIndex = gradingIndicators.getSelectionModel().getSelectedIndex();
@@ -240,7 +321,10 @@ public class GradingController extends ViewSupport {
         }
     }
 
-    /** Réinitialise la série lorsque l'utilisateur change d'indicateur. */
+    /**
+     * Réinitialise la série lorsque l'utilisateur change d'indicateur.
+     * @throws Exception si le chargement des données échoue
+     */
     private void changeIndicator() throws Exception {
         refreshing = true;
         try {
@@ -251,19 +335,20 @@ public class GradingController extends ViewSupport {
         loadSeries();
     }
 
-    /** Bascule directement le commentaire lorsque l'utilisateur clique sa ligne. */
-    private void handleCommentClick(MouseEvent event) {
-        Row comment = clickedRow(event);
-        if (comment != null) safe(() -> changeCommentSelection(comment));
-    }
-
-    /** Bascule directement la déduction lorsque l'utilisateur clique sa ligne. */
+    /**
+     * Bascule directement la déduction lorsque l'utilisateur clique sa ligne.
+     * @param event événement de souris à traiter
+     */
     private void handleDeductionClick(MouseEvent event) {
         Row deduction = clickedRow(event);
         if (deduction != null) safe(() -> changeDeductionSelection(deduction));
     }
 
-    /** Retourne la ligne activée par un clic primaire simple, ou {@code null} sinon. */
+    /**
+     * Retourne la ligne activée par un clic primaire simple, ou {@code null} sinon.
+     * @param event événement de souris à traiter
+     * @return ligne cliquée, ou {@code null} si le clic n'active aucune ligne
+     */
     private Row clickedRow(MouseEvent event) {
         if (event.getButton() != MouseButton.PRIMARY || event.getClickCount() != 1
                 || event.getPickResult() == null || main.isLoading() || refreshing) return null;
@@ -278,7 +363,10 @@ public class GradingController extends ViewSupport {
         gradingCopy.setValue(main.selectedCopy());
     }
 
-    /** Met à jour la copie sans relancer la synchronisation des sélections. */
+    /**
+     * Met à jour la copie sans relancer la synchronisation des sélections.
+     * @param copy copie à sélectionner, ou {@code null} pour vider la sélection
+     */
     void selectCopy(Row copy) {
         refreshing = true;
         try {
@@ -288,17 +376,27 @@ public class GradingController extends ViewSupport {
         }
     }
 
-    /** Recharge les critères et les notes de la copie sans calculer de points. */
+    /**
+     * Recharge les critères et les notes de la copie sans calculer de points.
+     * @throws Exception si le chargement des données échoue
+     */
     void refresh() throws Exception {
         refresh(false);
     }
 
-    /** Recharge la copie sélectionnée et sélectionne son premier critère. */
+    /**
+     * Recharge la copie sélectionnée et sélectionne son premier critère.
+     * @throws Exception si le chargement des données échoue
+     */
     void refreshAfterCopyChange() throws Exception {
         refresh(true);
     }
 
-    /** Recharge la correction et peut réinitialiser le critère sélectionné. */
+    /**
+     * Recharge la correction et peut réinitialiser le critère sélectionné.
+     * @param selectFirstCriterion indique si le premier critère doit être sélectionné
+     * @throws Exception si le chargement des données échoue
+     */
     private void refresh(boolean selectFirstCriterion) throws Exception {
         refreshing = true;
         try {
@@ -310,6 +408,7 @@ public class GradingController extends ViewSupport {
                 gradingSeries.getItems().clear();
                 gradingBlocks.getItems().clear();
                 comments.getItems().clear();
+                hiddenComments.getItems().clear();
                 deductions.getItems().clear();
                 criterionPoints.clear();
                 copyTotal.setText("Note totale : —");
@@ -329,7 +428,12 @@ public class GradingController extends ViewSupport {
         loadIndicators();
     }
 
-    /** Recharge les critères et indique lesquels possèdent une note explicite pour cette copie. */
+    /**
+     * Recharge les critères et indique lesquels possèdent une note explicite pour cette copie.
+     * @param copy copie corrigée
+     * @param evaluation identifiant de l'évaluation
+     * @throws Exception si le chargement des données échoue
+     */
     private void loadCriteria(Row copy, long evaluation) throws Exception {
         setRows(gradingCriteria, rows(
                 "SELECT c.*, CASE WHEN NOT EXISTS (SELECT 1 FROM indicateur i "
@@ -342,18 +446,28 @@ public class GradingController extends ViewSupport {
                         + "(c.mode_points='INDICATEUR' AND NOT EXISTS (SELECT 1 FROM indicateur i "
                         + "WHERE i.critere_id=COALESCE(c.rubrique_id,c.id) AND NOT EXISTS (SELECT 1 FROM note n "
                         + "WHERE n.copie_id=? AND n.cible='I:'||c.id||':'||i.id))) "
-                        + "THEN 1 ELSE 0 END points_entered "
+                        + "THEN 1 ELSE 0 END points_entered,"
+                        + "MAX(0,c.ponderation-COALESCE((SELECT SUM(COALESCE(cc.perte_override,cm.perte)) "
+                        + "FROM commentaire_choisi cc JOIN commentaire cm ON cm.id=cc.commentaire_id "
+                        + "WHERE cc.copie_id=? AND cc.critere_id=c.id),0)) suggested_ponderation "
                         + "FROM critere c WHERE c.evaluation_id=? ORDER BY c.region,c.id",
                 row -> (number(row, "selected") == 0 ? "○ " : "✓ ")
                         + (text(row, "region").isBlank() ? "" : text(row, "region") + " — ")
-                        + text(row, "nom") + "\nPoints : " + formatPoints(
+                        + text(row, "nom") + "\nPondération : " + formatPoints(
                         ((Number) row.get("ponderation")).doubleValue())
+                        + "\nPondération suggérée : " + formatPoints(
+                        ((Number) row.get("suggested_ponderation")).doubleValue())
+                        + (number(row, "points_entered") == 0 ? "\nPoints non saisis" : "")
                         + "\nIndicateurs : " + text(row, "indicateur"),
-                copy.id(), copy.id(), copy.id(), evaluation));
+                copy.id(), copy.id(), copy.id(), copy.id(), evaluation));
         updateQuickPointButtons(gradingCriteria.getSelectionModel().getSelectedItem());
+        updateSuggestedPoints(gradingCriteria.getSelectionModel().getSelectedItem());
     }
 
-    /** Recharge les indicateurs du critère sélectionné puis le premier niveau de sélection disponible. */
+    /**
+     * Recharge les indicateurs du critère sélectionné puis le premier niveau de sélection disponible.
+     * @throws Exception si le chargement des données échoue
+     */
     private void loadIndicators() throws Exception {
         Row criterion = gradingCriteria.getSelectionModel().getSelectedItem();
         Row copy = main.selectedCopy();
@@ -363,6 +477,8 @@ public class GradingController extends ViewSupport {
                 gradingIndicators.getItems().clear();
                 gradingSeries.getItems().clear();
                 gradingBlocks.getItems().clear();
+                comments.getItems().clear();
+                hiddenComments.getItems().clear();
             } finally {
                 refreshing = false;
             }
@@ -391,18 +507,30 @@ public class GradingController extends ViewSupport {
         loadSeries();
     }
 
-    /** Retourne le critère propriétaire des indicateurs, séries et commentaires partagés. */
+    /**
+     * Retourne le critère propriétaire des indicateurs, séries et commentaires partagés.
+     * @param criterion critère affiché
+     * @return identifiant du critère portant les définitions partagées
+     */
     private static long rubricId(Row criterion) {
         Object linkedId = criterion.data().get("rubrique_id");
         return linkedId instanceof Number number ? number.longValue() : criterion.id();
     }
 
-    /** Construit la clé d'une note d'indicateur propre à une occurrence de critère. */
+    /**
+     * Construit la clé d'une note d'indicateur propre à une occurrence de critère.
+     * @param criterionId identifiant du critère
+     * @param indicatorId identifiant de l'indicateur
+     * @return clé de note propre au critère et à l'indicateur
+     */
     private static String indicatorNoteTarget(long criterionId, long indicatorId) {
         return "I:" + criterionId + ":" + indicatorId;
     }
 
-    /** Recharge les séries de l'indicateur sélectionné et sélectionne la première si nécessaire. */
+    /**
+     * Recharge les séries de l'indicateur sélectionné et sélectionne la première si nécessaire.
+     * @throws Exception si le chargement des données échoue
+     */
     private void loadSeries() throws Exception {
         Row indicator = gradingIndicators.getSelectionModel().getSelectedItem();
         if (indicator == null) {
@@ -431,7 +559,10 @@ public class GradingController extends ViewSupport {
         loadBlocks();
     }
 
-    /** Recharge les blocs de la série sélectionnée et marque celui choisi pour la copie. */
+    /**
+     * Recharge les blocs de la série sélectionnée et marque celui choisi pour la copie.
+     * @throws Exception si le chargement des données échoue
+     */
     private void loadBlocks() throws Exception {
         Row criterion = gradingCriteria.getSelectionModel().getSelectedItem();
         Row series = gradingSeries.getSelectionModel().getSelectedItem();
@@ -441,6 +572,7 @@ public class GradingController extends ViewSupport {
             try {
                 gradingBlocks.getItems().clear();
                 comments.getItems().clear();
+                hiddenComments.getItems().clear();
                 criterionPoints.clear();
                 indicatorPointsContainer.getChildren().clear();
                 indicatorPointFields.clear();
@@ -466,7 +598,8 @@ public class GradingController extends ViewSupport {
                                     + " — critère "
                                     + formatPoints(((Number) minimum).doubleValue() * weight / 100)
                                     + " – " + formatPoints(((Number) maximum).doubleValue() * weight / 100);
-                    return text(row, "niveau") + points + " : " + text(row, "texte");
+                    return (number(row, "selected") == 0 ? "○ " : "✓ ")
+                            + text(row, "niveau") + points + " : " + text(row, "texte");
                 }, copy.id(), criterion.id(), rubricId(criterion), series.id());
         refreshing = true;
         try {
@@ -482,27 +615,183 @@ public class GradingController extends ViewSupport {
         loadComments();
     }
 
-    /** Recharge les commentaires du critère et leur sélection pour la copie. */
+    /**
+     * Recharge les commentaires du critère et leur sélection pour la copie.
+     * @throws Exception si le chargement des données échoue
+     */
     private void loadComments() throws Exception {
         Row criterion = gradingCriteria.getSelectionModel().getSelectedItem();
         Row copy = main.selectedCopy();
         if (criterion == null || copy == null) {
             comments.getItems().clear();
+            hiddenComments.getItems().clear();
             return;
         }
-        setRows(comments, rows(
+        List<Row> allComments = rows(
                 "SELECT c.*,cc.copie_id selected,cc.perte_override FROM commentaire c "
                         + "LEFT JOIN commentaire_choisi cc ON cc.commentaire_id=c.id "
                         + "AND cc.copie_id=? AND cc.critere_id=? "
                         + "WHERE c.critere_id=? ORDER BY c.id",
-                row -> (row.get("selected") == null ? "○ " : "✓ ")
-                        + formatLoss(row.get("perte_override") == null
+                row -> formatLoss(row.get("perte_override") == null
                                 ? row.get("perte") : row.get("perte_override"))
                         + " " + text(row, "texte"),
-                copy.id(), criterion.id(), rubricId(criterion)));
+                copy.id(), criterion.id(), rubricId(criterion));
+        setRows(comments, allComments.stream().filter(row -> number(row.data(), "masque") == 0).toList());
+        setRows(hiddenComments, allComments.stream().filter(row -> number(row.data(), "masque") != 0).toList());
+        refreshCriterionSuggestions(copy);
     }
 
-    /** Affiche une saisie distincte pour chaque indicateur lorsque ce mode est actif. */
+    /**
+     * Recharge les pondérations suggérées sans déclencher à nouveau le chargement du critère.
+     * @param copy copie dont les suggestions sont recalculées
+     * @throws Exception si le chargement des données échoue
+     */
+    private void refreshCriterionSuggestions(Row copy) throws Exception {
+        boolean wasRefreshing = refreshing;
+        refreshing = true;
+        try {
+            loadCriteria(copy, main.evaluationId());
+        } finally {
+            refreshing = wasRefreshing;
+        }
+    }
+
+    /**
+     * Retourne le commentaire sélectionné dans l'une des deux zones de commentaires.
+     * @return commentaire sélectionné, ou {@code null} si aucun ne l'est
+     */
+    private Row selectedComment() {
+        Row selected = comments.getSelectionModel().getSelectedItem();
+        return selected == null ? hiddenComments.getSelectionModel().getSelectedItem() : selected;
+    }
+
+    /**
+     * Affiche chaque commentaire avec sa case d'application à la copie et ses actions de ligne.
+     * Les actions sont sur la ligne pour agir sur le bon commentaire; un clic sur la ligne ne fait que la sélectionner.
+     * @param list liste de commentaires dont les cellules doivent être configurées
+     */
+    private void commentRows(ListView<Row> list) {
+        PseudoClass chosenState = PseudoClass.getPseudoClass("chosen");
+        list.setCellFactory(view -> new ListCell<>() {
+            private final CheckBox chosen = new CheckBox();
+            private final Label content = new Label();
+            private final Button visibility = commentAction("comment-visibility-button");
+            private final Button copy = commentAction("comment-copy-button");
+            private final Button move = commentAction("comment-move-button");
+            private final Button edit = commentAction("comment-edit-button");
+            private final Button delete = commentAction("comment-delete-button");
+            private final HBox actions = new HBox(4, visibility, copy, move, edit, delete);
+            private final HBox line = new HBox(8, chosen, content, actions);
+            private final Tooltip visibilityTip = new Tooltip();
+
+            {
+                visibilityTip.setWrapText(true);
+                visibilityTip.setMaxWidth(360);
+                visibility.setTooltip(visibilityTip);
+                content.setWrapText(true);
+                content.setMinWidth(0);
+                content.textFillProperty().bind(textFillProperty());
+                HBox.setHgrow(content, Priority.ALWAYS);
+                line.setAlignment(Pos.TOP_LEFT);
+                actions.setAlignment(Pos.TOP_RIGHT);
+                actions.setMinWidth(Region.USE_PREF_SIZE);
+                line.prefWidthProperty().bind(widthProperty().subtract(24));
+                // Une largeur explicite est nécessaire pour que la hauteur de la cellule suive le retour à la ligne.
+                content.prefWidthProperty().bind(Bindings.max(60,
+                        widthProperty().subtract(chosen.widthProperty()).subtract(actions.widthProperty())
+                                .subtract(48)));
+                setContentDisplay(ContentDisplay.GRAPHIC_ONLY);
+                copy.setText("⧉");
+                move.setText("↗");
+                edit.setText("⚙");
+                delete.setText("✕");
+                copy.setAccessibleText("Copier le commentaire");
+                move.setAccessibleText("Déplacer le commentaire");
+                edit.setAccessibleText("Modifier le commentaire");
+                delete.setAccessibleText("Supprimer le commentaire");
+                UiStyles.tooltip(copy, "Copier le texte et la perte du commentaire pour cette copie.");
+                UiStyles.tooltip(move, "Déplacer le commentaire vers un autre critère ou indicateur.");
+                UiStyles.tooltip(edit, "Modifier le commentaire pour toutes les copies.");
+                UiStyles.tooltip(delete, "Supprimer le commentaire de toutes les copies.");
+                chosen.setOnAction(event -> {
+                    Row row = getItem();
+                    if (row != null) {
+                        list.getSelectionModel().select(row);
+                        safe(() -> changeCommentSelection(row));
+                    }
+                    syncChosen();
+                });
+                visibility.setOnAction(event -> runForRow(GradingController.this::changeCommentVisibility));
+                copy.setOnAction(event -> runForRow(GradingController.this::copyComment));
+                move.setOnAction(event -> runForRow(GradingController.this::moveComment));
+                edit.setOnAction(event -> runForRow(GradingController.this::modifyComment));
+                delete.setOnAction(event -> runForRow(GradingController.this::removeComment));
+            }
+
+            private void runForRow(CommentAction action) {
+                Row row = getItem();
+                if (row == null) return;
+                list.getSelectionModel().select(row);
+                safe(() -> action.run(row));
+            }
+
+            /** Restaure l'état de la case si l'enregistrement a échoué. */
+            private void syncChosen() {
+                Row row = getItem();
+                chosen.setSelected(row != null && row.data().get("selected") != null);
+            }
+
+            @Override
+            protected void updateItem(Row row, boolean empty) {
+                super.updateItem(row, empty);
+                if (empty || row == null) {
+                    setGraphic(null);
+                } else {
+                    boolean hidden = number(row.data(), "masque") != 0;
+                    content.setText(row.toString());
+                    syncChosen();
+                    chosen.setAccessibleText("Appliquer à la copie : " + row);
+                    visibility.setText(hidden ? "▲" : "▼");
+                    visibility.setAccessibleText(hidden ? "Réafficher le commentaire" : "Masquer le commentaire");
+                    visibilityTip.setText(hidden
+                            ? "Réafficher parmi les commentaires du critère."
+                            : "Masquer : le commentaire reste lié aux copies, exporté et compté dans les statistiques.");
+                    setGraphic(line);
+                }
+                pseudoClassStateChanged(chosenState, !empty && row != null && row.data().get("selected") != null);
+            }
+        });
+    }
+
+    /**
+     * Crée un petit bouton d'action de ligne.
+     * @param styleClass classe CSS du bouton
+     * @return bouton configuré pour une action de ligne
+     */
+    private static Button commentAction(String styleClass) {
+        Button button = new Button();
+        button.getStyleClass().addAll("icon-button", styleClass);
+        button.setFocusTraversable(true);
+        return button;
+    }
+
+    /** Action appliquée à la ligne de commentaire dont le bouton a été activé. */
+    @FunctionalInterface
+    private interface CommentAction {
+    /**
+     * Exécute l'action pour le commentaire fourni.
+     * @param comment commentaire concerné
+         * @throws Exception si l'action sur le commentaire échoue
+     */
+        void run(Row comment) throws Exception;
+    }
+
+    /**
+     * Affiche une saisie distincte pour chaque indicateur lorsque ce mode est actif.
+     * @param criterion critère corrigé
+     * @param copy copie corrigée
+     * @throws Exception si le chargement des données échoue
+     */
     private void loadIndicatorPoints(Row criterion, Row copy) throws Exception {
         indicatorPointFields.clear();
         indicatorPointsContainer.getChildren().clear();
@@ -546,7 +835,12 @@ public class GradingController extends ViewSupport {
         }
     }
 
-    /** Enregistre les points d'un indicateur sans dépasser la pondération du critère. */
+    /**
+     * Enregistre les points d'un indicateur sans dépasser la pondération du critère.
+     * @param indicatorId identifiant de l'indicateur
+     * @param value texte des points à enregistrer, ou texte vide pour les effacer
+     * @throws Exception si la modification ou le rechargement des données échoue
+     */
     private void saveIndicatorPoints(long indicatorId, String value) throws Exception {
         Row criterion = gradingCriteria.getSelectionModel().getSelectedItem();
         Row copy = main.selectedCopy();
@@ -599,19 +893,31 @@ public class GradingController extends ViewSupport {
         main.refreshCopyStatus();
     }
 
-    /** Affiche un message de validation sous les champs de points des indicateurs. */
+    /**
+     * Affiche un message de validation sous les champs de points des indicateurs.
+     * @param message message de validation à afficher
+     */
     private void showIndicatorPointsHint(String message) {
         indicatorPointsHint.setText(message);
         indicatorPointsHint.setVisible(true);
         indicatorPointsHint.setManaged(true);
     }
 
-    /** Indique si les points du critère courant sont saisis par indicateur. */
+    /**
+     * Indique si les points du critère courant sont saisis par indicateur.
+     * @param criterion critère à vérifier
+     * @return {@code true} si les points sont saisis par indicateur
+     */
     private static boolean isIndicatorMode(Row criterion) {
         return criterion != null && "INDICATEUR".equals(text(criterion.data(), "mode_points"));
     }
 
-    /** Recharge les commentaires de déduction communs et leur sélection pour la copie. */
+    /**
+     * Recharge les commentaires de déduction communs et leur sélection pour la copie.
+     * @param copy copie corrigée
+     * @param evaluation identifiant de l'évaluation
+     * @throws Exception si le chargement des données échoue
+     */
     private void loadDeductions(Row copy, long evaluation) throws Exception {
         setRows(deductions, rows(
                 "SELECT d.*,dc.copie_id selected,dc.perte_override FROM deduction d "
@@ -624,7 +930,12 @@ public class GradingController extends ViewSupport {
                 copy.id(), evaluation));
     }
 
-    /** Calcule la note nette et son pourcentage lorsque la grille n'est pas sur 100 points. */
+    /**
+     * Calcule la note nette et son pourcentage lorsque la grille n'est pas sur 100 points.
+     * @param copy copie corrigée
+     * @param evaluation identifiant de l'évaluation
+     * @throws Exception si le chargement des données échoue
+     */
     private void loadCopyTotal(Row copy, long evaluation) throws Exception {
         if (number(copy.data(), "plagiat") != 0) {
             copyTotal.setText("Note totale : 0 points (plagiat)");
@@ -656,6 +967,11 @@ public class GradingController extends ViewSupport {
         copyTotal.setText(label);
     }
 
+    /**
+     * Formate une perte comme une valeur négative entre parenthèses.
+     * @param loss perte numérique à afficher
+     * @return perte formatée
+     */
     private static String formatLoss(Object loss) {
         return "(" + new BigDecimal(loss.toString()).abs().negate().stripTrailingZeros().toPlainString() + ")";
     }
@@ -681,18 +997,8 @@ public class GradingController extends ViewSupport {
 
     /** Crée un commentaire réutilisable pour le critère affiché. */
     @FXML private void addComment() { safe(this::createComment); }
-    /** Modifie le modèle de commentaire sélectionné. */
-    @FXML private void editComment() { safe(this::modifyComment); }
-    /** Supprime le modèle sélectionné et ses utilisations dans toutes les copies. */
-    @FXML private void deleteComment() { safe(this::removeComment); }
-    /** Active ou retire le commentaire pour la copie courante. */
-    @FXML private void toggleComment() {
-        safe(() -> changeCommentSelection(comments.getSelectionModel().getSelectedItem()));
-    }
     /** Ouvre la saisie d'une perte propre à cette copie. */
     @FXML private void overrideComment() { safe(this::customizeCommentLoss); }
-    /** Copie le texte du commentaire sélectionné avec la perte qui s'applique à cette copie. */
-    @FXML private void copyComment() { safe(this::copySelectedComment); }
     /** Crée un commentaire réutilisable dans la catégorie distincte des déductions. */
     @FXML private void addDeduction() { safe(this::createDeduction); }
     /** Modifie un modèle de déduction partagé par l'évaluation. */
@@ -714,6 +1020,10 @@ public class GradingController extends ViewSupport {
     /** Sélectionne la copie suivante dans la liste. */
     @FXML private void nextCopy() { selectAdjacentCopy(1); }
 
+    /**
+     * Sélectionne la copie située à un décalage de la sélection courante.
+     * @param offset décalage dans la liste des copies
+     */
     private void selectAdjacentCopy(int offset) {
         int index = gradingCopy.getSelectionModel().getSelectedIndex() + offset;
         if (index >= 0 && index < gradingCopy.getItems().size()) {
@@ -721,7 +1031,10 @@ public class GradingController extends ViewSupport {
         }
     }
 
-    /** Affiche les déductions dans une fenêtre modale rattachée à l'application. */
+    /**
+     * Affiche les déductions dans une fenêtre modale rattachée à l'application.
+     * @throws Exception si le chargement des données échoue
+     */
     private void showDeductions() throws Exception {
         Row copy = main.selectedCopy();
         id(copy, "Sélectionnez une copie.");
@@ -745,7 +1058,11 @@ public class GradingController extends ViewSupport {
         deductionsDialog.showAndWait();
     }
 
-    /** Bascule le choix du bloc pour la copie sans modifier les commentaires du critère. */
+    /**
+     * Bascule le choix du bloc pour la copie sans modifier les commentaires du critère.
+     * @param block bloc dont le choix doit être basculé
+     * @throws Exception si la modification ou le rechargement des données échoue
+     */
     private void toggleBlockSelection(Row block) throws Exception {
         Row criterion = gradingCriteria.getSelectionModel().getSelectedItem();
         Row copy = main.selectedCopy();
@@ -783,7 +1100,10 @@ public class GradingController extends ViewSupport {
         main.refreshSummary();
     }
 
-    /** Ajoute un commentaire et sa perte commune au critère sélectionné. */
+    /**
+     * Ajoute un commentaire et sa perte commune au critère sélectionné.
+     * @throws Exception si la modification ou le rechargement des données échoue
+     */
     private void createComment() throws Exception {
         Row criterion = gradingCriteria.getSelectionModel().getSelectedItem();
         id(criterion, "Sélectionnez un critère.");
@@ -797,9 +1117,12 @@ public class GradingController extends ViewSupport {
         loadComments();
     }
 
-    /** Modifie un commentaire commun après confirmation de son effet sur les autres copies. */
-    private void modifyComment() throws Exception {
-        Row comment = comments.getSelectionModel().getSelectedItem();
+    /**
+     * Modifie un commentaire commun après confirmation de son effet sur les autres copies.
+     * @param comment commentaire concerné
+     * @throws Exception si la modification ou le rechargement des données échoue
+     */
+    private void modifyComment(Row comment) throws Exception {
         id(comment, "Sélectionnez un commentaire.");
         Optional<List<String>> fields = form("Modifier le commentaire commun",
                 new String[]{"Texte du commentaire", "Perte commune"},
@@ -814,9 +1137,12 @@ public class GradingController extends ViewSupport {
         loadComments();
     }
 
-    /** Supprime le commentaire sélectionné et les personnalisations liées dans une transaction. */
-    private void removeComment() throws Exception {
-        Row comment = comments.getSelectionModel().getSelectedItem();
+    /**
+     * Supprime le commentaire indiqué et les personnalisations liées dans une transaction.
+     * @param comment commentaire concerné
+     * @throws Exception si la modification ou le rechargement des données échoue
+     */
+    private void removeComment(Row comment) throws Exception {
         Row criterion = gradingCriteria.getSelectionModel().getSelectedItem();
         id(comment, "Sélectionnez un commentaire.");
         id(criterion, "Sélectionnez un critère.");
@@ -848,7 +1174,11 @@ public class GradingController extends ViewSupport {
         loadComments();
     }
 
-    /** Active ou retire le commentaire pour la copie, indépendamment des blocs choisis. */
+    /**
+     * Active ou retire le commentaire pour la copie, indépendamment des blocs choisis.
+     * @param comment commentaire concerné
+     * @throws Exception si la modification ou le rechargement des données échoue
+     */
     private void changeCommentSelection(Row comment) throws Exception {
         Row criterion = gradingCriteria.getSelectionModel().getSelectedItem();
         Row copy = main.selectedCopy();
@@ -868,9 +1198,32 @@ public class GradingController extends ViewSupport {
         loadComments();
     }
 
-    /** Définit une perte locale ou rétablit la valeur commune si la saisie est vide. */
+    /**
+     * Masque ou réaffiche un commentaire sans toucher à ses sélections par copie.
+     * @param comment commentaire concerné
+     * @throws Exception si la modification ou le rechargement des données échoue
+     */
+    private void changeCommentVisibility(Row comment) throws Exception {
+        Row criterion = gradingCriteria.getSelectionModel().getSelectedItem();
+        id(comment, "Sélectionnez un commentaire.");
+        id(criterion, "Sélectionnez un critère.");
+        if (number(comment.data(), "critere_id") != rubricId(criterion)) {
+            throw new IllegalArgumentException("Le commentaire ne correspond pas au critère sélectionné.");
+        }
+        boolean wasHidden = number(comment.data(), "masque") != 0;
+        db.execute("UPDATE commentaire SET masque=? WHERE id=?", wasHidden ? 0 : 1, comment.id());
+        loadComments();
+        ListView<Row> destination = wasHidden ? comments : hiddenComments;
+        destination.getItems().stream().filter(row -> row.id() == comment.id()).findFirst()
+                .ifPresent(destination.getSelectionModel()::select);
+    }
+
+    /**
+     * Définit une perte locale ou rétablit la valeur commune si la saisie est vide.
+     * @throws Exception si la modification ou le rechargement des données échoue
+     */
     private void customizeCommentLoss() throws Exception {
-        Row comment = comments.getSelectionModel().getSelectedItem();
+        Row comment = selectedComment();
         Row copy = main.selectedCopy();
         id(comment, "Sélectionnez un commentaire.");
         id(copy, "Sélectionnez une copie.");
@@ -889,9 +1242,11 @@ public class GradingController extends ViewSupport {
         loadComments();
     }
 
-    /** Copie le libellé de perte et le texte du commentaire sélectionné. */
-    private void copySelectedComment() {
-        Row comment = comments.getSelectionModel().getSelectedItem();
+    /**
+     * Copie le texte du commentaire et la perte qui s'applique à la copie courante.
+     * @param comment commentaire à copier
+     */
+    private void copyComment(Row comment) {
         id(comment, "Sélectionnez un commentaire.");
         Object loss = comment.data().get("perte_override") == null
                 ? comment.data().get("perte") : comment.data().get("perte_override");
@@ -902,7 +1257,86 @@ public class GradingController extends ViewSupport {
         }
     }
 
-    /** Crée un commentaire de déduction réutilisable dans l'évaluation courante. */
+    /**
+     * Déplace un commentaire inutilisé vers le critère associé à la destination choisie.
+     * Les commentaires des critères liés sont partagés et restent communs à leurs indicateurs.
+     * @param comment commentaire à déplacer
+     * @throws Exception si le commentaire est utilisé ou si la lecture ou la mise à jour échoue
+     */
+    private void moveComment(Row comment) throws Exception {
+        Row criterion = gradingCriteria.getSelectionModel().getSelectedItem();
+        id(comment, "Sélectionnez un commentaire.");
+        id(criterion, "Sélectionnez un critère.");
+        long source = rubricId(criterion);
+        if (number(comment.data(), "critere_id") != source) {
+            throw new IllegalArgumentException("Le commentaire ne correspond pas au critère sélectionné.");
+        }
+        if (!db.query("SELECT 1 FROM commentaire_choisi WHERE commentaire_id=? LIMIT 1", comment.id()).isEmpty()) {
+            throw new IllegalStateException("Ce commentaire est déjà appliqué à une ou plusieurs copies. "
+                    + "Retirez ses sélections avant de le déplacer.");
+        }
+
+        long evaluation = main.evaluationId();
+        List<Map<String, Object>> rows = db.query(
+                "SELECT c.id,c.region,c.nom,COALESCE(c.rubrique_id,c.id) AS destination_rubric,"
+                        + "i.id AS indicator_id,i.texte AS indicator_text "
+                        + "FROM critere c JOIN critere r ON r.id=COALESCE(c.rubrique_id,c.id) "
+                        + "AND r.evaluation_id=c.evaluation_id "
+                        + "LEFT JOIN indicateur i ON i.critere_id=r.id "
+                        + "WHERE c.evaluation_id=? AND r.id<>? ORDER BY c.region,c.id,i.ordre,i.id",
+                evaluation, source);
+        List<Row> destinations = new ArrayList<>();
+        Long previous = null;
+        for (Map<String, Object> row : rows) {
+            long criterionId = number(row, "id");
+            String name = (text(row, "region").isBlank() ? "" : text(row, "region") + " — ")
+                    + text(row, "nom");
+            if (previous == null || criterionId != previous) {
+                destinations.add(new Row(criterionId, "Critère : " + name, row));
+                previous = criterionId;
+            }
+            if (row.get("indicator_id") != null) {
+                destinations.add(new Row(criterionId, "Indicateur : " + name + " — "
+                        + text(row, "indicator_text"), row));
+            }
+        }
+        if (destinations.isEmpty()) {
+            info("Aucun autre critère disponible pour déplacer ce commentaire.");
+            return;
+        }
+        ChoiceDialog<Row> dialog = new ChoiceDialog<>(destinations.get(0), destinations);
+        UiStyles.apply(dialog.getDialogPane());
+        UiStyles.limitWidth(dialog.getDialogPane());
+        dialog.initOwner(stage);
+        dialog.setTitle("Déplacer le commentaire");
+        dialog.setHeaderText("Le commentaire sera lié au critère choisi, y compris ses critères liés. "
+                + "Un indicateur désigne son critère : le commentaire reste commun aux indicateurs.");
+        dialog.setContentText("Destination :");
+        Optional<Row> destination = dialog.showAndWait();
+        if (destination.isEmpty()) return;
+
+        Row target = destination.get();
+        long targetRubric = number(target.data(), "destination_rubric");
+        int updated = db.execute("UPDATE commentaire SET critere_id=? WHERE id=? AND critere_id=? "
+                        + "AND NOT EXISTS (SELECT 1 FROM commentaire_choisi WHERE commentaire_id=?) "
+                        + "AND EXISTS (SELECT 1 FROM critere c JOIN critere r "
+                        + "ON r.id=COALESCE(c.rubrique_id,c.id) AND r.evaluation_id=c.evaluation_id "
+                        + "WHERE c.id=? AND c.evaluation_id=? AND r.id=?) "
+                        + "AND EXISTS (SELECT 1 FROM critere c WHERE c.id=? AND c.evaluation_id=? "
+                        + "AND COALESCE(c.rubrique_id,c.id)=?)",
+                targetRubric, comment.id(), source, comment.id(), target.id(), evaluation, targetRubric,
+                criterion.id(), evaluation, source);
+        if (updated != 1) {
+            throw new IllegalStateException("Le commentaire ou sa destination a changé, ou le commentaire "
+                    + "est maintenant appliqué à une copie. Actualisez la grille avant de réessayer.");
+        }
+        loadComments();
+    }
+
+    /**
+     * Crée un commentaire de déduction réutilisable dans l'évaluation courante.
+     * @throws Exception si la modification ou le rechargement des données échoue
+     */
     private void createDeduction() throws Exception {
         long evaluation = main.evaluationId();
         Optional<List<String>> fields = form("Nouvelle déduction réutilisable",
@@ -915,7 +1349,10 @@ public class GradingController extends ViewSupport {
         loadDeductions(main.selectedCopy(), evaluation);
     }
 
-    /** Modifie une déduction commune après confirmation de son effet sur les autres copies. */
+    /**
+     * Modifie une déduction commune après confirmation de son effet sur les autres copies.
+     * @throws Exception si la modification ou le rechargement des données échoue
+     */
     private void modifyDeduction() throws Exception {
         Row deduction = deductions.getSelectionModel().getSelectedItem();
         id(deduction, "Sélectionnez une déduction.");
@@ -935,7 +1372,10 @@ public class GradingController extends ViewSupport {
         main.refreshSummary();
     }
 
-    /** Supprime la déduction sélectionnée et ses personnalisations liées dans une transaction. */
+    /**
+     * Supprime la déduction sélectionnée et ses personnalisations liées dans une transaction.
+     * @throws Exception si la modification ou le rechargement des données échoue
+     */
     private void removeDeduction() throws Exception {
         Row deduction = deductions.getSelectionModel().getSelectedItem();
         id(deduction, "Sélectionnez une déduction.");
@@ -968,7 +1408,11 @@ public class GradingController extends ViewSupport {
         main.refreshSummary();
     }
 
-    /** Active ou retire une déduction pour la copie courante. */
+    /**
+     * Active ou retire une déduction pour la copie courante.
+     * @param deduction déduction dont le choix doit être basculé
+     * @throws Exception si la modification ou le rechargement des données échoue
+     */
     private void changeDeductionSelection(Row deduction) throws Exception {
         Row copy = main.selectedCopy();
         id(deduction, "Sélectionnez une déduction.");
@@ -988,7 +1432,10 @@ public class GradingController extends ViewSupport {
         main.refreshSummary();
     }
 
-    /** Définit une perte locale ou rétablit la valeur commune de la déduction sélectionnée. */
+    /**
+     * Définit une perte locale ou rétablit la valeur commune de la déduction sélectionnée.
+     * @throws Exception si la modification ou le rechargement des données échoue
+     */
     private void customizeDeductionLoss() throws Exception {
         Row deduction = deductions.getSelectionModel().getSelectedItem();
         Row copy = main.selectedCopy();
@@ -1011,7 +1458,11 @@ public class GradingController extends ViewSupport {
         main.refreshSummary();
     }
 
-    /** Enregistre ou efface les points du critère dès que le champ est modifié. */
+    /**
+     * Enregistre ou efface les points du critère dès que le champ est modifié.
+     * @param value texte des points à enregistrer, ou texte vide pour les effacer
+     * @throws Exception si la modification ou le rechargement des données échoue
+     */
     private void saveCriterionPoints(String value) throws Exception {
         Row criterion = gradingCriteria.getSelectionModel().getSelectedItem();
         Row copy = main.selectedCopy();
@@ -1039,7 +1490,10 @@ public class GradingController extends ViewSupport {
         main.refreshCopyStatus();
     }
 
-    /** Convertit le pourcentage rapide choisi en points selon la pondération du critère. */
+    /**
+     * Convertit le pourcentage rapide choisi en points selon la pondération du critère.
+     * @param percentage pourcentage de la pondération à appliquer
+     */
     private void applyQuickPoints(int percentage) {
         Row criterion = gradingCriteria.getSelectionModel().getSelectedItem();
         id(criterion, "Sélectionnez un critère.");
@@ -1052,7 +1506,10 @@ public class GradingController extends ViewSupport {
         criterionPoints.setText(formatNumber(points));
     }
 
-    /** Attribue la note maximale et le bloc de niveau maximal de chaque série au critère courant. */
+    /**
+     * Attribue la note maximale et le bloc de niveau maximal de chaque série au critère courant.
+     * @throws Exception si la modification ou le rechargement des données échoue
+     */
     private void applyMaximumCorrection() throws Exception {
         Row criterion = gradingCriteria.getSelectionModel().getSelectedItem();
         Row copy = main.selectedCopy();
@@ -1112,6 +1569,28 @@ public class GradingController extends ViewSupport {
         main.refreshSummary();
     }
 
+    /**
+     * Affiche la pondération du critère moins les pertes des commentaires appliqués à la copie.
+     * @param criterion critère courant, ou {@code null} si aucun n'est sélectionné
+     */
+    private void updateSuggestedPoints(Row criterion) {
+        Object suggestion = criterion == null ? null : criterion.data().get("suggested_ponderation");
+        suggestedPoints.setText("Suggérée : " + (suggestion == null ? "—" : formatNumber(suggestion)));
+    }
+
+    /** Copie la pondération suggérée dans le champ de points, ce qui l'enregistre comme toute saisie. */
+    @FXML private void applySuggestedPoints() {
+        safe(() -> {
+            Row criterion = gradingCriteria.getSelectionModel().getSelectedItem();
+            id(criterion, "Sélectionnez un critère.");
+            criterionPoints.setText(formatNumber(criterion.data().get("suggested_ponderation")));
+        });
+    }
+
+    /**
+     * Actualise les libellés de saisie rapide selon la pondération du critère.
+     * @param criterion critère courant, ou {@code null} si aucun n'est sélectionné
+     */
     private void updateQuickPointButtons(Row criterion) {
         if (criterion == null) {
             quickPointButtons.forEach(button -> button.setText("—"));
@@ -1126,7 +1605,11 @@ public class GradingController extends ViewSupport {
         }
     }
 
-    /** Formate un point avec au plus une décimale et un séparateur indépendant de la locale. */
+    /**
+     * Formate un point avec au plus une décimale et un séparateur indépendant de la locale.
+     * @param value points à formater
+     * @return représentation décimale des points
+     */
     private static String formatPoints(double value) {
         return formatNumber(value);
     }

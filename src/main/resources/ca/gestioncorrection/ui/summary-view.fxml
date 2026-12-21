@@ -7,23 +7,21 @@
      @author AI -->
 <VBox spacing="8" xmlns:fx="http://javafx.com/fxml/1" fx:controller="ca.gestioncorrection.ui.SummaryController">
     <padding><Insets top="12" right="12" bottom="12" left="12"/></padding>
-    <Label text="Synthèse des notes — prête pour la saisie dans le système de diffusion"
-           styleClass="section-title" wrapText="true"/>
-    <Label fx:id="summaryInfo" styleClass="validation-hint" wrapText="true"
-           text="Sélectionnez une évaluation pour afficher les notes."/>
+    <Label text="Synthèse des notes" styleClass="section-title" wrapText="true"/>
     <Label fx:id="completionWarning" styleClass="completion-warning" wrapText="true"
            visible="false" managed="false"/>
-    <TableView fx:id="summaryTable" VBox.vgrow="ALWAYS">
+    <TableView fx:id="summaryTable" accessibleText="Synthèse des notes" VBox.vgrow="ALWAYS">
         <placeholder><Label text="Aucune copie pour cette évaluation"/></placeholder>
         <columns>
-            <TableColumn fx:id="studentColumn" text="Élève" prefWidth="240"/>
+            <TableColumn fx:id="associationColumn" text="Élève ou équipe" prefWidth="240"/>
             <TableColumn fx:id="studentNumberColumn" text="DA" prefWidth="120"/>
             <TableColumn fx:id="scoreColumn" text="Note avant déductions (points)" prefWidth="200"/>
             <TableColumn fx:id="deductionColumn" text="Déductions (points)" prefWidth="160"/>
             <TableColumn fx:id="deductionDetailsColumn" text="Motifs et montants des déductions" prefWidth="260"/>
             <TableColumn fx:id="finalScoreColumn" text="Note finale (points)" prefWidth="160"/>
             <TableColumn fx:id="statusColumn" text="État" prefWidth="120"/>
-            <TableColumn fx:id="copyActionColumn" text="Copie" prefWidth="100"/>
+            <TableColumn fx:id="folderColumn" text="Dossier" prefWidth="200"/>
         </columns>
     </TableView>
+    <Label fx:id="summaryInfo" styleClass="validation-hint" text="0 copie(s)"/>
 </VBox>

@@ -30,34 +30,63 @@ import java.util.Optional;
  * @author AI
  */
 public class GridController extends ViewSupport {
+    /** Liste des critères de la grille. */
     @FXML private ListView<Row> criteria;
+    /** Liste des indicateurs du critère sélectionné. */
     @FXML private ListView<Row> indicators;
+    /** Liste des séries de l'indicateur sélectionné. */
     @FXML private ListView<Row> blockSeries;
+    /** Liste des niveaux de performance. */
     @FXML private ListView<Row> levels;
+    /** Liste des blocs de la série sélectionnée. */
     @FXML private ListView<Row> blocks;
+    /** Sélecteur du mode de saisie des points. */
     @FXML private ComboBox<String> pointsMode;
+    /** Affichage de la pondération totale de la grille. */
     @FXML private Label totalPoints;
+    /** Commande d'ajout d'un critère. */
     @FXML private Button addCriterionButton;
+    /** Commande d'ajout d'un critère lié. */
     @FXML private Button addLinkedCriterionButton;
+    /** Commande de modification d'un critère. */
     @FXML private Button modifyCriterionButton;
+    /** Commande de suppression d'un critère. */
     @FXML private Button deleteCriterionButton;
+    /** Commande d'ajout d'un indicateur. */
     @FXML private Button addIndicatorButton;
+    /** Commande de modification d'un indicateur. */
     @FXML private Button modifyIndicatorButton;
+    /** Commande de suppression d'un indicateur. */
     @FXML private Button deleteIndicatorButton;
+    /** Commande d'ajout d'une série. */
     @FXML private Button addSeriesButton;
+    /** Commande de modification d'une série. */
     @FXML private Button modifySeriesButton;
+    /** Commande de suppression d'une série. */
     @FXML private Button deleteSeriesButton;
+    /** Commande d'ajout d'un niveau. */
     @FXML private Button addLevelButton;
+    /** Commande de modification d'un niveau. */
     @FXML private Button modifyLevelButton;
+    /** Commande de suppression d'un niveau. */
     @FXML private Button deleteLevelButton;
+    /** Commande d'ajout de blocs. */
     @FXML private Button addBlockButton;
+    /** Commande de modification d'un bloc. */
     @FXML private Button modifyBlockButton;
+    /** Commande de suppression des blocs. */
     @FXML private Button resetBlocksButton;
+    /** Commande de verrouillage de la grille. */
     @FXML private Button gridLockButton;
+    /** Commande d'importation d'une grille. */
     @FXML private Button importGridButton;
+    /** Commande d'exportation d'une grille vide. */
     @FXML private Button exportEmptyGridButton;
+    /** Commande de suppression de la grille. */
     @FXML private Button resetGridButton;
+    /** État de verrouillage de la grille utilisé par les liaisons des commandes. */
     private final SimpleBooleanProperty gridLocked = new SimpleBooleanProperty();
+    /** Empêche l'enregistrement du mode de points pendant son chargement. */
     private boolean loadingPointsMode;
 
     /** Crée le contrôleur instancié par le chargeur FXML. */
@@ -125,7 +154,10 @@ public class GridController extends ViewSupport {
         });
     }
 
-    /** Recharge les critères et les niveaux de l'évaluation tout en conservant la sélection. */
+    /**
+     * Recharge les critères et les niveaux de l'évaluation tout en conservant la sélection.
+     * @throws Exception si le chargement des données échoue
+     */
     void refreshLists() throws Exception {
         if (main.currentEvaluation() == null) {
             gridLocked.set(false);
@@ -160,7 +192,10 @@ public class GridController extends ViewSupport {
         loadIndicators();
     }
 
-    /** Charge les indicateurs du critère sélectionné et le mode de saisie des points. */
+    /**
+     * Charge les indicateurs du critère sélectionné et le mode de saisie des points.
+     * @throws Exception si le chargement des données échoue
+     */
     private void loadIndicators() throws Exception {
         Row criterion = criteria.getSelectionModel().getSelectedItem();
         if (criterion == null) {
@@ -187,7 +222,10 @@ public class GridController extends ViewSupport {
         loadSeries();
     }
 
-    /** Charge les séries définies pour l'indicateur sélectionné. */
+    /**
+     * Charge les séries définies pour l'indicateur sélectionné.
+     * @throws Exception si le chargement des données échoue
+     */
     private void loadSeries() throws Exception {
         Row indicator = indicators.getSelectionModel().getSelectedItem();
         if (indicator == null) {
@@ -203,7 +241,10 @@ public class GridController extends ViewSupport {
         loadBlocks();
     }
 
-    /** Charge les blocs de la série sélectionnée et indique leur niveau. */
+    /**
+     * Charge les blocs de la série sélectionnée et indique leur niveau.
+     * @throws Exception si le chargement des données échoue
+     */
     void loadBlocks() throws Exception {
         Row series = blockSeries.getSelectionModel().getSelectedItem();
         if (series == null) {
@@ -256,7 +297,10 @@ public class GridController extends ViewSupport {
     /** Supprime la grille et ses données de correction après confirmation. */
     @FXML private void resetGrid() { safe(this::clearGrid); }
 
-    /** Confirme puis supprime les critères, niveaux et corrections de l'évaluation courante. */
+    /**
+     * Confirme puis supprime les critères, niveaux et corrections de l'évaluation courante.
+     * @throws Exception si la modification ou le rechargement des données échoue
+     */
     private void clearGrid() throws Exception {
         long evaluation = main.evaluationId();
         if (gridLocked.get()) {
@@ -272,7 +316,10 @@ public class GridController extends ViewSupport {
         info("Grille réinitialisée.");
     }
 
-    /** Configure les intervalles des niveaux puis remplace la grille de l'évaluation courante. */
+    /**
+     * Configure les intervalles des niveaux puis remplace la grille de l'évaluation courante.
+     * @throws Exception si la lecture ou l'importation de la grille échoue
+     */
     private void chooseAndImportGrid() throws Exception {
         long evaluation = main.evaluationId();
         if (gridLocked.get()) {
@@ -296,7 +343,10 @@ public class GridController extends ViewSupport {
         info("Grille importée.");
     }
 
-    /** Choisit la destination et écrit un modèle vierge au format DOCX des grilles. */
+    /**
+     * Choisit la destination et écrit un modèle vierge au format DOCX des grilles.
+     * @throws Exception si la lecture de la grille ou l'écriture du document échoue
+     */
     private void chooseAndExportEmptyGrid() throws Exception {
         main.evaluationId();
         FileChooser chooser = docxChooser("Exporter une grille vide");
@@ -311,10 +361,14 @@ public class GridController extends ViewSupport {
             return;
         }
         Path result = new DocxExporter(db).exportEmptyGrid(main.currentEvaluation().data(), target);
-        info("Grille vide exportée :\n" + result);
+        infoExport("Grille vide exportée", result.toAbsolutePath().getParent(), result.getFileName());
     }
 
-    /** Crée un sélecteur de fichiers limité aux documents DOCX. */
+    /**
+     * Crée un sélecteur de fichiers limité aux documents DOCX.
+     * @param title titre du sélecteur
+     * @return sélecteur configuré pour les documents DOCX
+     */
     private static FileChooser docxChooser(String title) {
         FileChooser chooser = new FileChooser();
         chooser.setTitle(title);
@@ -322,14 +376,22 @@ public class GridController extends ViewSupport {
         return chooser;
     }
 
-    /** Ajoute l'extension DOCX lorsque le sélecteur de fichiers ne l'a pas fournie. */
+    /**
+     * Ajoute l'extension DOCX lorsque le sélecteur de fichiers ne l'a pas fournie.
+     * @param path chemin choisi
+     * @return chemin muni de l'extension DOCX
+     */
     private static Path withDocxExtension(Path path) {
         String filename = path.getFileName().toString();
         return filename.toLowerCase(Locale.ROOT).endsWith(".docx")
                 ? path : path.resolveSibling(filename + ".docx");
     }
 
-    /** Crée ou modifie un critère et sélectionne le nouveau critère après son enregistrement. */
+    /**
+     * Crée ou modifie un critère et sélectionne le nouveau critère après son enregistrement.
+     * @param edit indique si un élément existant est modifié plutôt que créé
+     * @throws Exception si la modification ou le rechargement des données échoue
+     */
     private void editCriterion(boolean edit) throws Exception {
         long evaluation = main.evaluationId();
         Row selected = criteria.getSelectionModel().getSelectedItem();
@@ -393,7 +455,10 @@ public class GridController extends ViewSupport {
         }
     }
 
-    /** Crée un critère distinct qui réutilise la pondération et les définitions de la grille sélectionnée. */
+    /**
+     * Crée un critère distinct qui réutilise la pondération et les définitions de la grille sélectionnée.
+     * @throws Exception si la modification ou le rechargement des données échoue
+     */
     private void createLinkedCriterion() throws Exception {
         Row selected = criteria.getSelectionModel().getSelectedItem();
         id(selected, "Sélectionnez le critère dont la grille sera réutilisée.");
@@ -412,13 +477,21 @@ public class GridController extends ViewSupport {
         selectRow(criteria, criterionId);
     }
 
-    /** Retourne le critère qui porte les définitions communes d'une grille. */
+    /**
+     * Retourne le critère qui porte les définitions communes d'une grille.
+     * @param criterion critère sélectionné
+     * @return identifiant du critère portant les définitions partagées
+     */
     private static long rowRubricId(Row criterion) {
         Object linkedId = criterion.data().get("rubrique_id");
         return linkedId instanceof Number number ? number.longValue() : criterion.id();
     }
 
-    /** Crée ou modifie un indicateur du critère sélectionné. */
+    /**
+     * Crée ou modifie un indicateur du critère sélectionné.
+     * @param edit indique si un élément existant est modifié plutôt que créé
+     * @throws Exception si la modification ou le rechargement des données échoue
+     */
     private void editIndicator(boolean edit) throws Exception {
         Row criterion = criteria.getSelectionModel().getSelectedItem();
         id(criterion, "Sélectionnez un critère.");
@@ -487,7 +560,14 @@ public class GridController extends ViewSupport {
         selectRow(indicators, indicatorId);
     }
 
-    /** Préserve le ratio des notes lorsque la pondération du critère change. */
+    /**
+     * Préserve le ratio des notes lorsque la pondération du critère change.
+     * @param rubricId identifiant du critère portant les définitions partagées
+     * @param oldWeight pondération précédente
+     * @param newWeight nouvelle pondération
+     * @param pointsMode mode de saisie des points du critère
+     * @throws Exception si la mise à jour des notes échoue
+     */
     private void rescaleCriterionPoints(long rubricId, double oldWeight, double newWeight,
                                         String pointsMode) throws Exception {
         if (oldWeight <= 0 || Double.compare(oldWeight, newWeight) == 0) return;
@@ -510,7 +590,14 @@ public class GridController extends ViewSupport {
         }
     }
 
-    /** Préserve le ratio des notes de chaque occurrence liée lorsque le maximum d'un indicateur change. */
+    /**
+     * Préserve le ratio des notes de chaque occurrence liée lorsque le maximum d'un indicateur change.
+     * @param rubricId identifiant du critère portant les définitions partagées
+     * @param indicatorId identifiant de l'indicateur
+     * @param oldWeight pondération précédente
+     * @param newWeight nouvelle pondération
+     * @throws Exception si la mise à jour des notes échoue
+     */
     private void rescaleIndicatorPoints(long rubricId, long indicatorId,
                                         Double oldWeight, Double newWeight) throws Exception {
         if (oldWeight == null || newWeight == null || oldWeight <= 0
@@ -525,7 +612,11 @@ public class GridController extends ViewSupport {
                 ratio, indicatorId, rubricId);
     }
 
-    /** Modifie le nom d'une série ou en crée une nouvelle pour l'indicateur sélectionné. */
+    /**
+     * Modifie le nom d'une série ou en crée une nouvelle pour l'indicateur sélectionné.
+     * @param edit indique si un élément existant est modifié plutôt que créé
+     * @throws Exception si la modification ou le rechargement des données échoue
+     */
     private void editSeries(boolean edit) throws Exception {
         Row indicator = indicators.getSelectionModel().getSelectedItem();
         id(indicator, "Sélectionnez un indicateur.");
@@ -551,7 +642,12 @@ public class GridController extends ViewSupport {
         selectRow(blockSeries, seriesId);
     }
 
-    /** Empêche de basculer le mode de points après toute saisie associée au critère. */
+    /**
+     * Empêche de basculer le mode de points après toute saisie associée au critère.
+     * @param oldValue mode de points précédent
+     * @param newValue nouveau mode demandé
+     * @throws Exception si la modification ou le rechargement des données échoue
+     */
     private void changePointsMode(String oldValue, String newValue) throws Exception {
         Row criterion = criteria.getSelectionModel().getSelectedItem();
         if (criterion == null) return;
@@ -585,7 +681,10 @@ public class GridController extends ViewSupport {
         main.refreshAll();
     }
 
-    /** Supprime une série de blocs, ses blocs et les sélections correspondantes. */
+    /**
+     * Supprime une série de blocs, ses blocs et les sélections correspondantes.
+     * @throws Exception si la modification ou le rechargement des données échoue
+     */
     private void removeSeries() throws Exception {
         Row selected = blockSeries.getSelectionModel().getSelectedItem();
         long series = id(selected, "Sélectionnez une série.");
@@ -605,7 +704,10 @@ public class GridController extends ViewSupport {
         main.refreshAll();
     }
 
-    /** Supprime un indicateur et ses séries sans retirer les commentaires du critère. */
+    /**
+     * Supprime un indicateur et ses séries sans retirer les commentaires du critère.
+     * @throws Exception si la modification ou le rechargement des données échoue
+     */
     private void removeIndicator() throws Exception {
         Row selected = indicators.getSelectionModel().getSelectedItem();
         long indicator = id(selected, "Sélectionnez un indicateur.");
@@ -639,13 +741,21 @@ public class GridController extends ViewSupport {
         main.refreshAll();
     }
 
-    /** Sélectionne une ligne rechargée à partir de son identifiant, si elle existe encore. */
+    /**
+     * Sélectionne une ligne rechargée à partir de son identifiant, si elle existe encore.
+     * @param list liste dont la sélection doit être mise à jour
+     * @param id identifiant de la ligne à sélectionner
+     */
     private static void selectRow(ListView<Row> list, long id) {
         list.getItems().stream().filter(row -> row.id() == id).findFirst()
                 .ifPresent(list.getSelectionModel()::select);
     }
 
-    /** Crée ou modifie un niveau avec une plage facultative. */
+    /**
+     * Crée ou modifie un niveau avec une plage facultative.
+     * @param edit indique si un élément existant est modifié plutôt que créé
+     * @throws Exception si la modification ou le rechargement des données échoue
+     */
     private void editLevel(boolean edit) throws Exception {
         long evaluation = main.evaluationId();
         Row selected = levels.getSelectionModel().getSelectedItem();
@@ -666,7 +776,12 @@ public class GridController extends ViewSupport {
         main.refreshAll();
     }
 
-    /** Vérifie les bornes inclusives et leur absence de chevauchement avec les autres niveaux. */
+    /**
+     * Vérifie les bornes inclusives et leur absence de chevauchement avec les autres niveaux.
+     * @param values nom, minimum et maximum saisis
+     * @param editedLevel niveau en cours de modification, ou {@code null} pour une création
+     * @return {@code true} si les champs et les bornes sont valides
+     */
     private boolean validLevel(List<String> values, Row editedLevel) {
         if (!notBlank(values.get(0))) {
             return false;
@@ -689,7 +804,10 @@ public class GridController extends ViewSupport {
                 });
     }
 
-    /** Ajoute les blocs saisis, avec un bloc par ligne dans le champ de chaque niveau. */
+    /**
+     * Ajoute les blocs saisis, avec un bloc par ligne dans le champ de chaque niveau.
+     * @throws Exception si la modification ou le rechargement des données échoue
+     */
     private void editBlocks() throws Exception {
         Row selectedCriterion = criteria.getSelectionModel().getSelectedItem();
         id(selectedCriterion, "Sélectionnez un critère.");
@@ -732,7 +850,10 @@ public class GridController extends ViewSupport {
         main.refreshGrading();
     }
 
-    /** Modifie le bloc sélectionné sans dépendre de la sélection du niveau. */
+    /**
+     * Modifie le bloc sélectionné sans dépendre de la sélection du niveau.
+     * @throws Exception si la modification ou le rechargement des données échoue
+     */
     private void editBlock() throws Exception {
         Row selected = blocks.getSelectionModel().getSelectedItem();
         id(selected, "Sélectionnez un bloc.");
@@ -748,7 +869,10 @@ public class GridController extends ViewSupport {
         main.refreshGrading();
     }
 
-    /** Supprime les blocs et les données de correction qui leur sont rattachées. */
+    /**
+     * Supprime les blocs et les données de correction qui leur sont rattachées.
+     * @throws Exception si la modification ou le rechargement des données échoue
+     */
     private void deleteBlocks() throws Exception {
         long series = id(blockSeries.getSelectionModel().getSelectedItem(), "Sélectionnez une série.");
         if (db.query("SELECT id FROM bloc WHERE serie_id=?", series).isEmpty()) return;
@@ -763,7 +887,10 @@ public class GridController extends ViewSupport {
         main.refreshSummary();
     }
 
-    /** Supprime le critère sélectionné et les données de correction qui lui sont rattachées. */
+    /**
+     * Supprime le critère sélectionné et les données de correction qui lui sont rattachées.
+     * @throws Exception si la modification ou le rechargement des données échoue
+     */
     private void removeCriterion() throws Exception {
         Row selected = criteria.getSelectionModel().getSelectedItem();
         long criterion = id(selected, "Sélectionnez un critère.");
@@ -814,7 +941,10 @@ public class GridController extends ViewSupport {
         main.refreshAll();
     }
 
-    /** Supprime le niveau sélectionné avec ses blocs et les données associées. */
+    /**
+     * Supprime le niveau sélectionné avec ses blocs et les données associées.
+     * @throws Exception si la modification ou le rechargement des données échoue
+     */
     private void removeLevel() throws Exception {
         Row selected = levels.getSelectionModel().getSelectedItem();
         long level = id(selected, "Sélectionnez un niveau.");
@@ -831,7 +961,10 @@ public class GridController extends ViewSupport {
         main.refreshAll();
     }
 
-    /** Met à jour et applique le verrouillage persistant de l'évaluation courante. */
+    /**
+     * Met à jour et applique le verrouillage persistant de l'évaluation courante.
+     * @throws Exception si la modification ou le rechargement des données échoue
+     */
     private void toggleLock() throws Exception {
         long evaluation = main.evaluationId();
         boolean locked = !gridLocked.get();
@@ -841,14 +974,23 @@ public class GridController extends ViewSupport {
         gridLocked.set(locked);
     }
 
-    /** Supprime les blocs identifiés et les choix associés, sans modifier les commentaires du critère. */
+    /**
+     * Supprime les blocs identifiés et les choix associés, sans modifier les commentaires du critère.
+     * @param blockIdsQuery requête SQL sélectionnant les identifiants des blocs
+     * @param args paramètres de la requête SQL
+     * @throws Exception si la suppression des blocs ou des choix échoue
+     */
     private void deleteBlocksAndDependents(String blockIdsQuery, Object... args) throws Exception {
         String blockIds = "(" + blockIdsQuery + ")";
         db.execute("DELETE FROM choix WHERE bloc_id IN " + blockIds, args);
         db.execute("DELETE FROM bloc WHERE id IN " + blockIds, args);
     }
 
-    /** Encapsule une modification de grille dans une transaction avec annulation sur erreur. */
+    /**
+     * Encapsule une modification de grille dans une transaction avec annulation sur erreur.
+     * @param action modification à exécuter dans la transaction
+     * @throws Exception si l'action ou une opération de transaction échoue
+     */
     private void transaction(Action action) throws Exception {
         db.beginTransaction();
         try {

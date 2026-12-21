@@ -17,6 +17,7 @@ import org.sqlite.mc.SQLiteMCChacha20Config;
  * @author AI
  */
 public final class Database implements AutoCloseable {
+    /** Connexion SQLite utilisée pour les requêtes et migrations. */
     private final Connection connection;
 
     /**
@@ -41,9 +42,11 @@ public final class Database implements AutoCloseable {
             s.executeUpdate("CREATE TABLE IF NOT EXISTS evaluation (id INTEGER PRIMARY KEY, cours_id INTEGER NOT NULL REFERENCES cours(id), nom TEXT NOT NULL, copies TEXT NOT NULL DEFAULT '', exports TEXT NOT NULL DEFAULT '')");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS application_state (id INTEGER PRIMARY KEY CHECK(id=1), last_evaluation_id INTEGER NOT NULL REFERENCES evaluation(id))");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS grille_lock (evaluation_id INTEGER PRIMARY KEY REFERENCES evaluation(id), locked INTEGER NOT NULL DEFAULT 0 CHECK(locked IN (0,1)))");
-            s.executeUpdate("CREATE TABLE IF NOT EXISTS copie (id INTEGER PRIMARY KEY, evaluation_id INTEGER NOT NULL REFERENCES evaluation(id), dossier TEXT NOT NULL, original TEXT NOT NULL, nom TEXT NOT NULL DEFAULT '', prenom TEXT NOT NULL DEFAULT '', da TEXT NOT NULL DEFAULT '', anonyme INTEGER NOT NULL DEFAULT 0, plagiat INTEGER NOT NULL DEFAULT 0 CHECK(plagiat IN (0,1)), UNIQUE(evaluation_id,dossier), UNIQUE(evaluation_id,original))");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS copie (id INTEGER PRIMARY KEY, evaluation_id INTEGER NOT NULL REFERENCES evaluation(id), dossier TEXT NOT NULL, original TEXT NOT NULL, nom TEXT NOT NULL DEFAULT '', prenom TEXT NOT NULL DEFAULT '', da TEXT NOT NULL DEFAULT '', association_type TEXT NOT NULL DEFAULT 'PERSONNE' CHECK(association_type IN ('PERSONNE','EQUIPE')), anonyme INTEGER NOT NULL DEFAULT 0, plagiat INTEGER NOT NULL DEFAULT 0 CHECK(plagiat IN (0,1)), UNIQUE(evaluation_id,dossier), UNIQUE(evaluation_id,original))");
             migrateStudentNumber();
             migratePlagiarismFlag();
+            ensureColumn("copie", "association_type",
+                    "TEXT NOT NULL DEFAULT 'PERSONNE' CHECK(association_type IN ('PERSONNE','EQUIPE'))");
             s.executeUpdate("CREATE UNIQUE INDEX IF NOT EXISTS copie_anonyme_dossier_unique ON copie(dossier) WHERE anonyme=1");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS copie_fichier_anonyme (copie_id INTEGER NOT NULL REFERENCES copie(id) ON DELETE CASCADE, chemin_original TEXT NOT NULL, chemin_anonyme TEXT NOT NULL, PRIMARY KEY(copie_id,chemin_original), UNIQUE(copie_id,chemin_anonyme))");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS niveau (id INTEGER PRIMARY KEY, evaluation_id INTEGER NOT NULL REFERENCES evaluation(id), nom TEXT NOT NULL, minimum REAL, maximum REAL)");
@@ -60,8 +63,9 @@ public final class Database implements AutoCloseable {
             migrateChoicesToMultipleSelection();
             ensureColumn("choix", "serie_id", "INTEGER REFERENCES serie_bloc(id)");
             migrateIndicatorSeries();
-            s.executeUpdate("CREATE TABLE IF NOT EXISTS commentaire (id INTEGER PRIMARY KEY, critere_id INTEGER NOT NULL REFERENCES critere(id), texte TEXT NOT NULL, perte REAL NOT NULL)");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS commentaire (id INTEGER PRIMARY KEY, critere_id INTEGER NOT NULL REFERENCES critere(id), texte TEXT NOT NULL, perte REAL NOT NULL, masque INTEGER NOT NULL DEFAULT 0 CHECK(masque IN (0,1)))");
             migrateCommentsToCriteria();
+            ensureColumn("commentaire", "masque", "INTEGER NOT NULL DEFAULT 0 CHECK(masque IN (0,1))");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS commentaire_choisi (copie_id INTEGER NOT NULL REFERENCES copie(id), critere_id INTEGER NOT NULL REFERENCES critere(id), commentaire_id INTEGER NOT NULL REFERENCES commentaire(id), perte_override REAL, PRIMARY KEY(copie_id,critere_id,commentaire_id))");
             migrateCommentChoicesToCriteria();
             s.executeUpdate("CREATE TABLE IF NOT EXISTS note (copie_id INTEGER NOT NULL REFERENCES copie(id), cible TEXT NOT NULL, points REAL NOT NULL, PRIMARY KEY(copie_id,cible))");
@@ -79,7 +83,10 @@ public final class Database implements AutoCloseable {
         }
     }
 
-    /** Convertit les déductions numériques existantes en commentaires de déduction sélectionnés. */
+    /**
+     * Convertit les déductions numériques existantes en commentaires de déduction sélectionnés.
+     * @throws SQLException si la lecture ou la migration des déductions échoue
+     */
     private void migrateLegacyDeductions() throws SQLException {
         List<Map<String, Object>> legacy = query(
                 "SELECT n.copie_id,c.evaluation_id,n.points FROM note n "
@@ -116,7 +123,10 @@ public final class Database implements AutoCloseable {
         }
     }
 
-    /** Ajoute le numéro de DA aux bases de copies créées avant sa prise en charge. */
+    /**
+     * Ajoute le numéro de DA aux bases de copies créées avant sa prise en charge.
+     * @throws SQLException si la modification du schéma échoue
+     */
     private void migrateStudentNumber() throws SQLException {
         try (Statement statement = connection.createStatement();
              ResultSet columns = statement.executeQuery("PRAGMA table_info(copie)")) {
@@ -129,7 +139,10 @@ public final class Database implements AutoCloseable {
         }
     }
 
-    /** Ajoute le signalement de plagiat sans modifier les corrections existantes. */
+    /**
+     * Ajoute le signalement de plagiat sans modifier les corrections existantes.
+     * @throws SQLException si la modification du schéma échoue
+     */
     private void migratePlagiarismFlag() throws SQLException {
         try (Statement statement = connection.createStatement();
              ResultSet columns = statement.executeQuery("PRAGMA table_info(copie)")) {
@@ -143,7 +156,10 @@ public final class Database implements AutoCloseable {
         }
     }
 
-    /** Rend facultatives les plages des niveaux qualitatifs sans perdre les anciennes valeurs. */
+    /**
+     * Rend facultatives les plages des niveaux qualitatifs sans perdre les anciennes valeurs.
+     * @throws SQLException si la migration des niveaux échoue
+     */
     private void migrateOptionalLevelRanges() throws SQLException {
         boolean requiresMigration = false;
         try (Statement statement = connection.createStatement();
@@ -193,7 +209,10 @@ public final class Database implements AutoCloseable {
         }
     }
 
-    /** Migre l'ancienne clé unique par critère en clé autorisant plusieurs blocs choisis. */
+    /**
+     * Migre l'ancienne clé unique par critère en clé autorisant plusieurs blocs choisis.
+     * @throws SQLException si la migration des choix échoue
+     */
     private void migrateChoicesToMultipleSelection() throws SQLException {
         Map<String, Integer> primaryKeys = new LinkedHashMap<>();
         try (Statement statement = connection.createStatement();
@@ -231,7 +250,10 @@ public final class Database implements AutoCloseable {
         }
     }
 
-    /** Ajoute les indicateurs et séries implicites aux grilles et choix existants. */
+    /**
+     * Ajoute les indicateurs et séries implicites aux grilles et choix existants.
+     * @throws SQLException si la migration des grilles ou des choix échoue
+     */
     private void migrateIndicatorSeries() throws SQLException {
         List<Map<String, Object>> criteria = query("SELECT id,indicateur FROM critere ORDER BY id");
         for (Map<String, Object> criterion : criteria) {
@@ -280,7 +302,10 @@ public final class Database implements AutoCloseable {
         }
     }
 
-    /** Migre les sélections de commentaires pour les distinguer entre critères liés. */
+    /**
+     * Migre les sélections de commentaires pour les distinguer entre critères liés.
+     * @throws SQLException si la migration des sélections échoue
+     */
     private void migrateCommentChoicesToCriteria() throws SQLException {
         Map<String, Integer> columns = new LinkedHashMap<>();
         try (Statement statement = connection.createStatement();
@@ -321,7 +346,10 @@ public final class Database implements AutoCloseable {
         }
     }
 
-    /** Convertit les anciennes notes d'indicateur en clés distinctes par critère. */
+    /**
+     * Convertit les anciennes notes d'indicateur en clés distinctes par critère.
+     * @throws SQLException si la migration des notes échoue
+     */
     private void migrateIndicatorNotesToCriteria() throws SQLException {
         execute("UPDATE note SET cible='I:'||(SELECT i.critere_id||':'||i.id FROM indicateur i "
                         + "WHERE i.id=CAST(substr(note.cible,3) AS INTEGER)) "
@@ -330,7 +358,13 @@ public final class Database implements AutoCloseable {
                         + "WHERE i.id=CAST(substr(note.cible,3) AS INTEGER))");
     }
 
-    /** Ajoute une colonne si la base existante ne la possède pas encore. */
+    /**
+     * Ajoute une colonne si la base existante ne la possède pas encore.
+     * @param table nom de la table à modifier
+     * @param column nom de la colonne à ajouter
+     * @param definition définition SQL de la colonne
+     * @throws SQLException si l'inspection ou la modification de la table échoue
+     */
     private void ensureColumn(String table, String column, String definition) throws SQLException {
         try (Statement statement = connection.createStatement();
              ResultSet columns = statement.executeQuery("PRAGMA table_info(" + table + ")")) {
@@ -343,7 +377,10 @@ public final class Database implements AutoCloseable {
         }
     }
 
-    /** Migre les commentaires hérités des blocs vers leur critère sans perdre leurs choix par copie. */
+    /**
+     * Migre les commentaires hérités des blocs vers leur critère sans perdre leurs choix par copie.
+     * @throws SQLException si la migration des commentaires ou de leurs choix échoue
+     */
     private void migrateCommentsToCriteria() throws SQLException {
         Map<String, Integer> columns = new LinkedHashMap<>();
         try (Statement statement = connection.createStatement();
@@ -439,7 +476,12 @@ public final class Database implements AutoCloseable {
         }
     }
 
-    /** Associe les paramètres aux marqueurs JDBC, dont les indices commencent à un. */
+    /**
+     * Associe les paramètres aux marqueurs JDBC, dont les indices commencent à un.
+     * @param p requête préparée à renseigner
+     * @param args valeurs à affecter dans l'ordre des marqueurs
+     * @throws SQLException si l'affectation d'un paramètre échoue
+     */
     private static void bind(PreparedStatement p, Object[] args) throws SQLException {
         for (int i = 0; i < args.length; i++) p.setObject(i + 1, args[i]);
     }

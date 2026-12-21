@@ -1,3 +1,5 @@
+import java.util.zip.ZipFile
+
 /**
  * Configure le projet, les dépendances JavaFX et l'accès natif à l'exécution.
  * @author AI
@@ -9,7 +11,7 @@ plugins {
 }
 
 group = "ca.gestioncorrection"
-version = "0.0.5"
+version = "0.1.0"
 
 repositories {
     mavenCentral()
@@ -26,6 +28,7 @@ javafx {
 }
 
 dependencies {
+    implementation("net.java.dev.jna:jna:5.17.0")
     implementation("io.github.willena:sqlite-jdbc:3.47.2.0")
     implementation("org.apache.poi:poi-ooxml:5.3.0")
     runtimeOnly("org.slf4j:slf4j-simple:2.0.16")
@@ -34,7 +37,7 @@ dependencies {
 }
 
 application {
-    mainClass.set("ca.gestioncorrection.Main")
+    mainClass.set("ca.gestioncorrection.Launcher")
     /** Autorise les bibliothèques natives JavaFX et SQLite au lancement de l'application. */
     applicationDefaultJvmArgs = listOf("--enable-native-access=javafx.graphics,ALL-UNNAMED")
 }
@@ -93,9 +96,67 @@ tasks.register<Test>("uiTest") {
     }
 }
 
+val hostOs = System.getProperty("os.name").lowercase()
+val windowsInstallerResources = layout.buildDirectory.dir("installer-resources/windows")
+
+/** Complète le modèle du JDK sans supprimer ses actions d'installation. */
+val prepareWindowsInstallerResources = tasks.register("prepareWindowsInstallerResources") {
+    outputs.dir(windowsInstallerResources)
+    onlyIf { hostOs.startsWith("windows") }
+    doLast {
+        val jmod = file("${System.getProperty("java.home")}\\jmods\\jdk.jpackage.jmod")
+        val template = ZipFile(jmod).use { zip ->
+            val entry = zip.getEntry("classes/jdk/jpackage/internal/resources/main.wxs")
+                ?: error("Le modèle WiX du JDK est introuvable.")
+            zip.getInputStream(entry).bufferedReader(Charsets.UTF_8).use { it.readText() }
+        }
+        val actionAnchor = "    <InstallExecuteSequence>"
+        val sequenceAnchor = "    </InstallExecuteSequence>"
+        check(template.contains(actionAnchor) && template.contains(sequenceAnchor)) {
+            "Le modèle WiX du JDK ne correspond pas au modèle attendu."
+        }
+        val action = """
+    <!-- Initialise la clé dans le coffre de l'utilisateur qui installe. -->
+    <CustomAction Id="InitializeDatabaseKey" Directory="INSTALLDIR"
+      ExeCommand="&quot;[INSTALLDIR]gestion-correction.exe&quot; --initialize-installed-key"
+      Execute="deferred" Impersonate="yes" Return="check" />
+
+""".trimStart()
+        val sequence = """
+      <Custom Action="InitializeDatabaseKey" After="InstallFiles">NOT REMOVE="ALL"</Custom>
+""".trimStart()
+        val output = windowsInstallerResources.get().file("main.wxs").asFile
+        output.parentFile.mkdirs()
+        output.writeText(template.replace(actionAnchor, action + actionAnchor)
+            .replace(sequenceAnchor, sequence + sequenceAnchor), Charsets.UTF_8)
+    }
+}
+
+tasks.named("jpackageImage") { dependsOn(prepareWindowsInstallerResources) }
+tasks.named("jpackage") { dependsOn(prepareWindowsInstallerResources) }
+
 runtime {
-    options.set(listOf("--strip-debug", "--compress", "zip-6", "--no-header-files", "--no-man-pages"))
+    options.set(listOf("--strip-debug", "--no-header-files", "--no-man-pages"))
+    /** JavaFX utilise aussi ce module, qui n'est pas détecté sur le classpath. */
+    modules.set(listOf("jdk.unsupported"))
+    additive.set(true)
     jpackage {
-        installerType = "exe"
+        jvmArgs = listOf("--enable-native-access=ALL-UNNAMED", "-Dgestioncorrection.installed=true")
+        when {
+            hostOs.startsWith("windows") -> {
+                installerType = "exe"
+                resourceDir = windowsInstallerResources.get().asFile
+                installerOptions = listOf("--win-per-user-install", "--win-menu", "--win-shortcut")
+            }
+            hostOs.startsWith("mac") -> {
+                installerType = "pkg"
+                resourceDir = file("src").resolve("installer").resolve("macos")
+                installerOptions = listOf("--install-dir", "/Applications",
+                    "--mac-package-identifier", "ca.gestioncorrection.app")
+            }
+            else -> {
+                skipInstaller = true
+            }
+        }
     }
 }

@@ -118,6 +118,52 @@ class WorkflowTest {
         }
     }
 
+    /** Migre les anciennes associations comme des personnes et valide le type équipe. */
+    @Test void migratesMissingCopyAssociationType() throws Exception {
+        Path databaseFile = temp.resolve("legacy-copy-association.db");
+        long copy;
+        try (Database database = new Database(databaseFile, TEST_KEY)) {
+            long evaluation = evaluation(database, temp, temp);
+            copy = database.insert("INSERT INTO copie(evaluation_id,dossier,original) VALUES(?,?,?)",
+                    evaluation, "copie", "copie");
+            database.execute("ALTER TABLE copie DROP COLUMN association_type");
+        }
+        try (Database database = new Database(databaseFile, TEST_KEY)) {
+            assertEquals("PERSONNE", database.query("SELECT association_type FROM copie WHERE id=?", copy)
+                    .get(0).get("association_type"));
+            database.execute("UPDATE copie SET association_type='EQUIPE',nom=?,prenom='',da='' WHERE id=?",
+                    "Équipe A", copy);
+            assertEquals("EQUIPE", database.query("SELECT association_type FROM copie WHERE id=?", copy)
+                    .get(0).get("association_type"));
+            assertThrows(SQLException.class,
+                    () -> database.execute("UPDATE copie SET association_type='AUTRE' WHERE id=?", copy));
+        }
+    }
+
+    /** Ajoute le statut masqué aux commentaires d'une base existante sans modifier leurs sélections. */
+    @Test void migratesCommentVisibilityColumn() throws Exception {
+        Path databaseFile = temp.resolve("legacy-comment-visibility.db");
+        long comment;
+        try (Database database = new Database(databaseFile, TEST_KEY)) {
+            long evaluation = evaluation(database, temp, temp);
+            long criterion = database.insert(
+                    "INSERT INTO critere(evaluation_id,nom,indicateur,ponderation) VALUES(?,?,?,?)",
+                    evaluation, "Critère", "Indicateur", 10);
+            comment = database.insert("INSERT INTO commentaire(critere_id,texte,perte) VALUES(?,?,?)",
+                    criterion, "Commentaire conservé", 2);
+            database.execute("ALTER TABLE commentaire DROP COLUMN masque");
+        }
+        try (Database database = new Database(databaseFile, TEST_KEY)) {
+            assertEquals(0, ((Number) database.query(
+                    "SELECT masque FROM commentaire WHERE id=?", comment).get(0).get("masque")).intValue());
+            database.execute("UPDATE commentaire SET masque=1 WHERE id=?", comment);
+        }
+        try (Database database = new Database(databaseFile, TEST_KEY)) {
+            assertEquals(1, ((Number) database.query(
+                    "SELECT masque FROM commentaire WHERE id=?", comment).get(0).get("masque")).intValue());
+        }
+    }
+
     /** Migre les anciennes déductions numériques vers des commentaires sélectionnés par copie. */
     @Test void migratesLegacyDeductionsToReusableComments() throws Exception {
         Path databaseFile = temp.resolve("legacy-deduction.db");
@@ -373,6 +419,31 @@ class WorkflowTest {
         }
     }
 
+    /** Crée une copie d'équipe avec ou sans dossier physique en conservant uniquement son nom. */
+    @Test void registersEmptyTeamCopyWithOrWithoutFolder() throws Exception {
+        Path copies = Files.createDirectory(temp.resolve("empty-team-copies"));
+        try (Database db = new Database(temp.resolve("empty-team-copy.db"), TEST_KEY)) {
+            long evaluationId = evaluation(db, copies, temp);
+            CopyFileService service = new CopyFileService(db);
+
+            long withFolder = service.createEmptyTeamCopy(evaluationId, copies, "  Équipe physique  ");
+            long withoutFolder = service.createEmptyTeamCopyWithoutFolder(evaluationId, "Équipe sans dossier");
+
+            Map<String, Object> physical = db.query("SELECT * FROM copie WHERE id=?", withFolder).get(0);
+            assertEquals("EQUIPE", physical.get("association_type"));
+            assertEquals("Équipe physique", physical.get("nom"));
+            assertEquals("", physical.get("prenom"));
+            assertEquals("", physical.get("da"));
+            assertTrue(Files.isDirectory(copies.resolve("Équipe physique")));
+            Map<String, Object> virtual = db.query("SELECT * FROM copie WHERE id=?", withoutFolder).get(0);
+            assertEquals("EQUIPE", virtual.get("association_type"));
+            assertEquals("Équipe sans dossier", virtual.get("nom"));
+            assertEquals("", virtual.get("prenom"));
+            assertEquals("", virtual.get("da"));
+            assertFalse(Files.exists(copies.resolve("Équipe sans dossier")));
+        }
+    }
+
     /** Vérifie les quatre formats choisis et l'import sans association pour un nom incompatible. */
     @Test void scansUsingSelectedStudentNameFormat() throws Exception {
         Path copies = Files.createDirectory(temp.resolve("formatted-copies"));
@@ -465,6 +536,35 @@ class WorkflowTest {
             assertTrue(Files.isDirectory(copies.resolve("Nom0, Prénom")));
             assertTrue(Files.exists(copies.resolve("Nom0, Prénom").resolve("Nom0, Prénom - travail.docx")));
             assertEquals(0, ((Number) db.query("SELECT anonyme FROM copie WHERE id=?", copy.get("id")).get(0).get("anonyme")).intValue());
+        }
+    }
+
+    /** Vérifie qu'une équipe est anonymisée et désanonymisée par son nom unique. */
+    @Test void anonymizesTeamNameInCopyFiles() throws Exception {
+        Path copies = Files.createDirectory(temp.resolve("team-copies"));
+        Path folder = Files.createDirectory(copies.resolve("Équipe A"));
+        Files.writeString(folder.resolve("Équipe A - travail.docx"), "document");
+
+        try (Database database = new Database(temp.resolve("team-copy.db"), TEST_KEY)) {
+            long evaluation = evaluation(database, copies, temp);
+            long copyId = database.insert(
+                    "INSERT INTO copie(evaluation_id,dossier,original,nom,association_type) VALUES(?,?,?,?,?)",
+                    evaluation, "Équipe A", "Équipe A", "Équipe A", "EQUIPE");
+            CopyFileService service = new CopyFileService(database);
+            Map<String, Object> copy = database.query("SELECT * FROM copie WHERE id=?", copyId).get(0);
+
+            service.rename(copies, copy, true);
+
+            Map<String, Object> anonymous = database.query("SELECT * FROM copie WHERE id=?", copyId).get(0);
+            String alias = anonymous.get("dossier").toString();
+            assertTrue(Files.exists(copies.resolve(alias).resolve(alias + " - travail.docx")));
+            assertFalse(Files.exists(folder.resolve("Équipe A - travail.docx")));
+
+            service.rename(copies, anonymous, false);
+
+            assertTrue(Files.exists(folder.resolve("Équipe A - travail.docx")));
+            assertEquals(0, ((Number) database.query("SELECT anonyme FROM copie WHERE id=?", copyId)
+                    .get(0).get("anonyme")).intValue());
         }
     }
 
@@ -600,6 +700,7 @@ class WorkflowTest {
             db.insert("INSERT INTO choix(copie_id,critere_id,bloc_id) VALUES(?,?,?)", copy, c, secondBlock);
             db.insert("INSERT INTO commentaire_choisi(copie_id,critere_id,commentaire_id,perte_override) "
                             + "VALUES(?,?,?,?)", copy, c, comment, 3);
+            db.execute("UPDATE commentaire SET masque=1 WHERE id=?", comment);
             db.insert("INSERT INTO note(copie_id,cible,points) VALUES(?,?,?)", copy, "R:Analyse", 18);
             db.insert("INSERT INTO note(copie_id,cible,points) VALUES(?,?,?)", copy, "C:" + c, 7);
             long deduction = db.insert("INSERT INTO deduction(evaluation_id,texte,perte) VALUES(?,?,?)",
@@ -616,8 +717,8 @@ class WorkflowTest {
             GridDocxImporter.Criterion imported = new GridDocxImporter().read(file).criteria().get(0);
             assertEquals("Analyse", imported.region());
             assertEquals("Qualité", imported.name());
-            assertEquals(List.of(List.of("Travail à améliorer"),
-                    List.of("Travail satisfaisant", "Autre travail satisfaisant")),
+            assertEquals(List.of(List.of("Travail satisfaisant", "Autre travail satisfaisant"),
+                    List.of("Travail à améliorer")),
                     imported.blocksByLevel());
             assertEquals(List.of(new GridDocxImporter.Comment("Justification absente\nà préciser", 3)),
                     imported.comments());
@@ -636,8 +737,8 @@ class WorkflowTest {
                 assertEquals(10, document.getParagraphs().get(0).getRuns().get(0).getFontSize());
                 assertEquals(10, table.getRow(0).getCell(0).getParagraphs().get(0).getRuns().get(0).getFontSize());
                 assertEquals("Critère", table.getRow(0).getCell(0).getText());
-                assertTrue(table.getRow(0).getCell(3).getText().contains("À améliorer"));
-                assertTrue(table.getRow(0).getCell(4).getText().contains("Bien"));
+                assertTrue(table.getRow(0).getCell(3).getText().contains("Bien"));
+                assertTrue(table.getRow(0).getCell(4).getText().contains("À améliorer"));
                 var row = table.getRow(1);
                 assertTrue(row.getCell(0).getText().contains("Points de la région : 18"));
                 assertTrue(row.getCell(0).getText().contains("Analyse — Qualité"));
@@ -646,11 +747,11 @@ class WorkflowTest {
                 assertFalse(row.getCell(1).getText().contains("Indicateur 1"));
                 assertFalse(row.getCell(1).getText().contains("Série 1"));
                 assertEquals("7 / 25", row.getCell(2).getText());
-                assertTrue(row.getCell(3).getText().contains("Travail à améliorer"));
-                assertTrue(row.getCell(4).getText().contains("Travail satisfaisant"));
-                assertTrue(row.getCell(4).getText().contains("Autre travail satisfaisant"));
-                assertFalse(row.getCell(4).getText().contains("[X]"));
-                assertEquals("FFF2CC", row.getCell(4).getColor());
+                assertTrue(row.getCell(3).getText().contains("Travail satisfaisant"));
+                assertTrue(row.getCell(4).getText().contains("Travail à améliorer"));
+                assertTrue(row.getCell(3).getText().contains("Autre travail satisfaisant"));
+                assertFalse(row.getCell(3).getText().contains("[X]"));
+                assertEquals("FFF2CC", row.getCell(3).getColor());
                 assertTrue(row.getCell(5).getText().contains("(-3) Justification absente"));
                 assertTrue(row.getCell(5).getText().contains("à préciser"));
                 assertFalse(row.getCell(5).getText().contains("Perte :"));
@@ -706,7 +807,17 @@ class WorkflowTest {
                 assertFalse(document.getParagraphs().stream().map(p -> p.getText())
                         .anyMatch(line -> line.startsWith("Étudiant :")));
             }
+            long teamCopyId = db.insert(
+                    "INSERT INTO copie(evaluation_id,dossier,original,nom,association_type) VALUES(?,?,?,?,?)",
+                    e, "Équipe Alpha", "Équipe Alpha", "Équipe Alpha", "EQUIPE");
+            Map<String,Object> teamCopy = db.query("SELECT * FROM copie WHERE id=?", teamCopyId).get(0);
+            assertEquals("Équipe Alpha.docx", DocxExporter.filename(teamCopy));
+            Path teamFile = new DocxExporter(db).export(evaluation, teamCopy);
+            assertEquals("Équipe Alpha.docx", teamFile.getFileName().toString());
             assertThrows(IllegalArgumentException.class, () -> DocxExporter.filename("../X", "Y"));
+            assertThrows(IllegalArgumentException.class,
+                    () -> DocxExporter.filename(Map.of("association_type", "EQUIPE", "nom", "../X",
+                            "prenom", "", "dossier", "Équipe Alpha")));
         }
     }
 
@@ -774,7 +885,7 @@ class WorkflowTest {
             Path file = new DocxExporter(db).exportEmptyGrid(source, exports.resolve("grille vide.docx"));
             GridDocxImporter importer = new GridDocxImporter();
             GridDocxImporter.Grid grid = importer.read(file);
-            assertEquals(List.of("À améliorer", "Bien"),
+            assertEquals(List.of("Bien", "À améliorer"),
                     grid.levels().stream().map(GridDocxImporter.Level::name).toList());
             assertEquals(1, grid.criteria().size());
             GridDocxImporter.Criterion criterion = grid.criteria().get(0);
@@ -785,7 +896,7 @@ class WorkflowTest {
             assertEquals(1, criterion.indicators().size());
             assertEquals(1, criterion.indicators().get(0).series().size());
             assertEquals(25, criterion.weight());
-            assertEquals(List.of(List.of("Travail à améliorer"), List.of("Travail satisfaisant")),
+            assertEquals(List.of(List.of("Travail satisfaisant"), List.of("Travail à améliorer")),
                     criterion.blocksByLevel());
             assertEquals(List.of(new GridDocxImporter.Comment("Justification absente\nà préciser", 2),
                     new GridDocxImporter.Comment("Seconde raison", 1)), criterion.comments());
@@ -855,8 +966,41 @@ class WorkflowTest {
                     "SELECT * FROM evaluation WHERE id=?", sourceEvaluation).get(0);
             Path file = new DocxExporter(db).exportEmptyGrid(evaluation, temp.resolve("hierarchie.docx"));
             try (XWPFDocument document = new XWPFDocument(Files.newInputStream(file))) {
+                var documentXmlErrors = new java.util.ArrayList<org.apache.xmlbeans.XmlError>();
+                assertTrue(document.getDocument().validate(
+                        new org.apache.xmlbeans.XmlOptions().setErrorListener(documentXmlErrors)),
+                        documentXmlErrors.toString());
                 XWPFTable table = document.getTables().get(0);
                 assertEquals(4, table.getRows().size());
+                assertAllCellsContainParagraphs(table);
+                var tableXmlErrors = new java.util.ArrayList<org.apache.xmlbeans.XmlError>();
+                assertTrue(table.getCTTbl().validate(
+                        new org.apache.xmlbeans.XmlOptions().setErrorListener(tableXmlErrors)),
+                        tableXmlErrors.toString());
+                assertEquals("pct", table.getCTTbl().getTblPr().getTblW().getType().toString());
+                assertEquals("5000", table.getCTTbl().getTblPr().getTblW().getW().toString());
+                assertEquals("Avancé", table.getRow(0).getCell(3).getText().split("\\n")[0]);
+                assertEquals("Débutant", table.getRow(0).getCell(4).getText().split("\\n")[0]);
+                int tableWidth = 0;
+                for (int column = 0; column < table.getRow(0).getTableCells().size(); column++) {
+                    var cellWidth = table.getRow(0).getCell(column).getCTTc().getTcPr().getTcW();
+                    String percentageWidth = cellWidth.getW().toString();
+                    assertEquals("pct", cellWidth.getType().toString());
+                    tableWidth += Integer.parseInt(percentageWidth);
+                    for (XWPFTableRow row : table.getRows()) {
+                        assertEquals(percentageWidth,
+                                row.getCell(column).getCTTc().getTcPr().getTcW().getW().toString());
+                    }
+                }
+                assertEquals(5000, tableWidth);
+                assertEquals(table.getRow(0).getTableCells().size(),
+                        table.getCTTbl().getTblGrid().sizeOfGridColArray());
+                int gridWidth = 0;
+                for (int column = 0; column < table.getCTTbl().getTblGrid().sizeOfGridColArray(); column++) {
+                    gridWidth += Integer.parseInt(
+                            table.getCTTbl().getTblGrid().getGridColArray(column).getW().toString());
+                }
+                assertEquals(14760, gridWidth);
                 assertMergedCell(table.getRow(1).getCell(0), STMerge.RESTART);
                 assertMergedCell(table.getRow(2).getCell(0), STMerge.CONTINUE);
                 assertMergedCell(table.getRow(3).getCell(0), STMerge.CONTINUE);
@@ -870,18 +1014,36 @@ class WorkflowTest {
                 assertMergedCell(table.getRow(2).getCell(5), STMerge.CONTINUE);
                 assertMergedCell(table.getRow(3).getCell(5), STMerge.CONTINUE);
             }
+            long copyId = db.insert("INSERT INTO copie(evaluation_id,dossier,original) VALUES(?,?,?)",
+                    sourceEvaluation, "copie", "copie");
+            Map<String, Object> copy = db.query("SELECT * FROM copie WHERE id=?", copyId).get(0);
+            Path gradedFile = new DocxExporter(db).export(evaluation, copy);
+            try (XWPFDocument document = new XWPFDocument(Files.newInputStream(gradedFile))) {
+                assertAllCellsContainParagraphs(document.getTables().get(0));
+                var documentXmlErrors = new java.util.ArrayList<org.apache.xmlbeans.XmlError>();
+                assertTrue(document.getDocument().validate(
+                        new org.apache.xmlbeans.XmlOptions().setErrorListener(documentXmlErrors)),
+                        documentXmlErrors.toString());
+                assertTrue(document.getParagraphs().stream()
+                        .noneMatch(paragraph -> paragraph.getText().startsWith("Déductions :")));
+            }
             GridDocxImporter importer = new GridDocxImporter();
-            GridDocxImporter.Criterion imported = importer.read(file).criteria().get(0);
+            GridDocxImporter.Grid importedGrid = importer.read(file);
+            assertEquals(List.of("Avancé", "Débutant"),
+                    importedGrid.levels().stream().map(GridDocxImporter.Level::name).toList());
+            GridDocxImporter.Criterion imported = importedGrid.criteria().get(0);
             assertEquals("CRITERE", imported.pointsMode());
             assertEquals(List.of("Analyse\ncritique", "Justification"),
                     imported.indicators().stream().map(GridDocxImporter.Indicator::text).toList());
             assertEquals(List.of("Série 1", "Série 2"),
                     imported.indicators().get(0).series().stream()
                             .map(GridDocxImporter.Series::name).toList());
-            assertEquals(List.of("Bloc A1\navec détail"), imported.indicators().get(0)
+            assertEquals(List.of("Bloc A2"), imported.indicators().get(0)
                     .series().get(0).blocksByLevel().get(0));
-            assertEquals(List.of("Bloc J2"), imported.indicators().get(1)
+            assertEquals(List.of("Bloc A1\navec détail"), imported.indicators().get(0)
                     .series().get(0).blocksByLevel().get(1));
+            assertEquals(List.of("Bloc J2"), imported.indicators().get(1)
+                    .series().get(0).blocksByLevel().get(0));
 
             importer.importInto(db, targetEvaluation, importer.read(file), false);
             long importedCriterion = ((Number) db.query(
@@ -1042,8 +1204,8 @@ class WorkflowTest {
             Path file = new DocxExporter(db).exportEmptyGrid(evaluation, temp.resolve("niveaux-partiels.docx"));
             GridDocxImporter importer = new GridDocxImporter();
             GridDocxImporter.Criterion imported = importer.read(file).criteria().get(0);
-            assertEquals(List.of(List.of("Bloc au niveau 1"), List.of("Bloc au niveau 2"),
-                    List.of(), List.of("Bloc au niveau 4")),
+            assertEquals(List.of(List.of("Bloc au niveau 4"), List.of(), List.of("Bloc au niveau 2"),
+                    List.of("Bloc au niveau 1")),
                     imported.indicators().get(0).series().get(0).blocksByLevel());
 
             importer.importInto(db, targetEvaluation, importer.read(file), false);
@@ -1146,7 +1308,7 @@ class WorkflowTest {
                     "SELECT * FROM evaluation WHERE id=?", evaluationId).get(0);
             Path exported = new DocxExporter(db).exportEmptyGrid(evaluation, temp.resolve("qualitative-export.docx"));
             GridDocxImporter.Grid roundTrip = importer.read(exported);
-            assertEquals(List.of("En progression", "Réalisé"),
+            assertEquals(List.of("Réalisé", "En progression"),
                     roundTrip.levels().stream().map(GridDocxImporter.Level::name).toList());
         }
     }
@@ -1253,6 +1415,15 @@ class WorkflowTest {
     /** Remplace le texte d'une cellule de tableau dans les tests DOCX. */
     private static void setCell(XWPFTableRow row, int column, String text) {
         row.getCell(column).setText(text);
+    }
+
+    /** Vérifie que chaque cellule, même fusionnée, contient un paragraphe Word. */
+    private static void assertAllCellsContainParagraphs(XWPFTable table) {
+        for (XWPFTableRow row : table.getRows()) {
+            for (XWPFTableCell cell : row.getTableCells()) {
+                assertFalse(cell.getParagraphs().isEmpty(), "Une cellule de tableau n'a aucun paragraphe.");
+            }
+        }
     }
 
     /** Marque la cellule comme début ou continuation de fusion verticale pour les tests. */

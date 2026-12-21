@@ -25,9 +25,20 @@ import java.util.Set;
  * @author AI
  */
 public class MainController extends ViewSupport {
-    /** Représente un bloc ou un commentaire à rechercher dans les copies de l'évaluation. */
+    /**
+     * Représente un bloc ou un commentaire à rechercher dans les copies de l'évaluation.
+     * @param type type d'élément affiché
+     * @param id identifiant du bloc ou du commentaire
+     * @param criterionId identifiant du critère
+     * @param criterion nom du critère
+     * @param level libellé du niveau de performance
+     * @param text texte du bloc ou du commentaire
+     */
     private record AssignedItem(String type, long id, long criterionId, String criterion, String level, String text) {
-        /** Retourne le libellé complet de l'élément, notamment pour la recherche textuelle. */
+        /**
+         * Retourne le libellé complet de l'élément, notamment pour la recherche textuelle.
+         * @return libellé contenant le type, le critère, le niveau éventuel et le texte
+         */
         private String label() {
             return type + " — " + criterion + (level.isBlank() ? "" : " / " + level) + " : " + text;
         }
@@ -39,25 +50,48 @@ public class MainController extends ViewSupport {
         }
     }
 
+    /** Sélecteur de session. */
     @FXML private ComboBox<Row> sessions;
+    /** Sélecteur de cours. */
     @FXML private ComboBox<Row> courses;
+    /** Sélecteur d'évaluation. */
     @FXML private ComboBox<Row> evaluations;
-    @FXML private TabPane mainTabs;
-    @FXML private Tab copiesTab;
+    /** Indicateur d'état de l'application. */
     @FXML private Label status;
+    /** Barre des menus principaux. */
+    @FXML private MenuBar mainMenuBar;
+    /** Menu des opérations sur les copies. */
+    @FXML private Menu copiesMenu;
+    /** Commande d'ajout d'une session. */
     @FXML private MenuItem addSessionButton;
+    /** Commande d'ajout d'un cours. */
     @FXML private MenuItem addCourseButton;
+    /** Commande d'ajout d'une évaluation. */
     @FXML private MenuItem addEvaluationButton;
+    /** Commande de modification de la session. */
     @FXML private MenuItem editSessionButton;
+    /** Commande de modification du cours. */
     @FXML private MenuItem editCourseButton;
+    /** Commande de modification de l'évaluation. */
     @FXML private MenuItem editEvaluationButton;
+    /** Commande de configuration des dossiers. */
     @FXML private MenuItem editPathsButton;
+    /** Commande de recherche des copies associées à un élément de grille. */
     @FXML private MenuItem assignedCopiesButton;
+    /** Contrôleur de l'onglet de grille. */
     @FXML private GridController gridViewController;
+    /** Contrôleur de l'onglet des copies. */
     @FXML private CopiesController copiesViewController;
+    /** Contrôleur de l'onglet de correction. */
     @FXML private GradingController gradingViewController;
+    /** Contrôleur de l'onglet de synthèse. */
     @FXML private SummaryController summaryViewController;
+    /** Contrôleur de l'onglet de statistiques. */
+    @FXML private StatisticsController statisticsViewController;
+    /** Onglet des statistiques. */
+    @FXML private Tab statisticsTab;
 
+    /** Suspend les réactions aux sélections transitoires pendant le chargement. */
     private boolean loading;
 
     /** Crée le contrôleur instancié par le chargeur FXML. */
@@ -82,8 +116,13 @@ public class MainController extends ViewSupport {
         assignedCopiesButton.disableProperty().bind(evaluations.valueProperty().isNull());
         gridViewController.configure(this, database, window);
         copiesViewController.configure(this, database, window);
+        copiesViewController.addMenuItemsTo(copiesMenu);
         gradingViewController.configure(this, database, window);
         summaryViewController.configure(this, database, window);
+        statisticsViewController.configure(this, database, window);
+        statisticsTab.selectedProperty().addListener((observable, oldValue, selected) -> {
+            if (selected) safe(statisticsViewController::refresh);
+        });
 
         sessions.valueProperty().addListener((observable, oldValue, newValue) -> {
             if (!loading) safe(this::loadCourses);
@@ -105,65 +144,92 @@ public class MainController extends ViewSupport {
         restoreLastEvaluation();
     }
 
-    /** Indique si un rafraîchissement doit ignorer les événements de sélection intermédiaires. */
+    /** Exporte volontairement la clé de la base courante dans un nouveau fichier. */
+    @FXML private void exportKey() { KeyFileDialogs.exportKey(stage); }
+
+    /** Propose de restaurer une clé absente sans écraser la clé configurée. */
+    @FXML private void restoreKey() { KeyFileDialogs.restoreKey(stage); }
+
+    /**
+     * Indique si un rafraîchissement doit ignorer les événements de sélection intermédiaires.
+     * @return {@code true} pendant un chargement
+     */
     boolean isLoading() {
         return loading;
     }
 
-    /** Retourne l'évaluation sélectionnée, ou {@code null} si aucune ne l'est. */
+    /**
+     * Retourne l'évaluation sélectionnée.
+     * @return évaluation courante, ou {@code null} si aucune n'est sélectionnée
+     */
     Row currentEvaluation() {
         return evaluations.getValue();
     }
 
-    /** Expose la sélection d'évaluation pour les liaisons d'état des onglets. */
+    /**
+     * Expose la sélection d'évaluation pour les liaisons d'état des onglets.
+     * @return propriété de la sélection d'évaluation
+     */
     ReadOnlyObjectProperty<Row> evaluationProperty() {
         return evaluations.valueProperty();
     }
 
-    /** Exige une évaluation sélectionnée et retourne son identifiant. */
+    /**
+     * Exige une évaluation sélectionnée et retourne son identifiant.
+     * @return identifiant de l'évaluation courante
+     * @throws IllegalArgumentException si aucune évaluation n'est sélectionnée
+     */
     long evaluationId() {
         return id(currentEvaluation(), "Sélectionnez une évaluation.");
     }
 
-    /** Retourne la copie sélectionnée dans l'onglet Copies. */
+    /**
+     * Retourne la copie sélectionnée dans l'onglet Copies.
+     * @return copie sélectionnée, ou {@code null}
+     */
     Row selectedCopy() {
         return copiesViewController.selectedCopy();
     }
 
-    /** Retourne un instantané des copies de l'évaluation courante. */
+    /**
+     * Retourne un instantané des copies de l'évaluation courante.
+     * @return liste des copies affichées
+     */
     List<Row> copies() {
         return copiesViewController.copies();
     }
 
-    /** Répercute la sélection d'une copie dans l'onglet Copies. */
+    /**
+     * Répercute la sélection d'une copie dans l'onglet Copies.
+     * @param copy copie à sélectionner, ou {@code null} pour vider la sélection
+     */
     void selectCopy(Row copy) {
         copiesViewController.selectCopy(copy);
     }
 
-    /** Sélectionne une copie depuis le résumé et ouvre l'onglet Copies. */
-    void openCopy(long copyId) {
-        Optional<Row> copy = copies().stream().filter(row -> row.id() == copyId).findFirst();
-        if (copy.isEmpty()) {
-            info("La copie n'est plus disponible. Rechargez le résumé et réessayez.");
-            return;
-        }
-        selectCopy(copy.get());
-        mainTabs.getSelectionModel().select(copiesTab);
-    }
-
-    /** Synchronise la copie et les données de correction après un changement de sélection. */
+    /**
+     * Synchronise la copie et les données de correction après un changement de sélection.
+     * @throws Exception si le chargement de la correction échoue
+     */
     void copyChanged() throws Exception {
+        summaryViewController.selectCopy(selectedCopy());
         gradingViewController.selectCopy(selectedCopy());
         gradingViewController.refreshAfterCopyChange();
         updateStatus();
     }
 
-    /** Recharge la correction après une modification de la grille. */
+    /**
+     * Recharge la correction après une modification de la grille.
+     * @throws Exception si le chargement de la correction échoue
+     */
     void refreshGrading() throws Exception {
         gradingViewController.refresh();
     }
 
-    /** Met à jour l'indicateur de correction sans interrompre la saisie en cours. */
+    /**
+     * Met à jour l'indicateur de correction sans interrompre la saisie en cours.
+     * @throws Exception si le chargement des copies ou de la synthèse échoue
+     */
     void refreshCopyStatus() throws Exception {
         loading = true;
         try {
@@ -176,7 +242,10 @@ public class MainController extends ViewSupport {
         summaryViewController.refresh();
     }
 
-    /** Recharge les onglets en évitant les réactions aux sélections transitoires. */
+    /**
+     * Recharge les onglets en évitant les réactions aux sélections transitoires.
+     * @throws Exception si le chargement des données d'un onglet échoue
+     */
     void refreshAll() throws Exception {
         loading = true;
         try {
@@ -190,26 +259,35 @@ public class MainController extends ViewSupport {
         gridViewController.loadBlocks();
         gradingViewController.refresh();
         summaryViewController.refresh();
+        if (statisticsTab.isSelected()) statisticsViewController.refresh();
     }
 
-    /** Recharge la synthèse après une modification locale de note ou de déduction. */
+    /**
+     * Recharge la synthèse après une modification locale de note ou de déduction.
+     * @throws Exception si le chargement de la synthèse échoue
+     */
     void refreshSummary() throws Exception {
         summaryViewController.refresh();
     }
 
-    /** Affiche l'évaluation et la copie actuellement sélectionnées. */
+    /** Affiche le cours, l'évaluation et le dossier de la copie sélectionnée. */
     private void updateStatus() {
+        Row course = courses.getValue();
         Row evaluation = currentEvaluation();
         Row copy = selectedCopy();
-        if (evaluation == null) {
+        if (course == null) {
             status.setText("Sélectionnez ou créez une évaluation.");
         } else {
-            status.setText("Évaluation : " + evaluation.label() + " | Copie sélectionnée : "
-                    + (copy == null ? "aucune" : copy.label()));
+            status.setText("Cours : " + course.label() + " | Évaluation : "
+                    + (evaluation == null ? "aucune" : evaluation.label()) + " | Copie sélectionnée : "
+                    + (copy == null ? "aucune" : text(copy.data(), "dossier")));
         }
     }
 
-    /** Recharge les sessions et leur sélection, puis actualise les cours dépendants. */
+    /**
+     * Recharge les sessions et leur sélection, puis actualise les cours dépendants.
+     * @throws Exception si le chargement des sessions ou des données dépendantes échoue
+     */
     private void loadSessions() throws Exception {
         loading = true;
         try {
@@ -222,7 +300,10 @@ public class MainController extends ViewSupport {
         loadCourses();
     }
 
-    /** Recharge les cours de la session et actualise les évaluations dépendantes. */
+    /**
+     * Recharge les cours de la session et actualise les évaluations dépendantes.
+     * @throws Exception si le chargement des cours ou des données dépendantes échoue
+     */
     private void loadCourses() throws Exception {
         loading = true;
         try {
@@ -239,7 +320,10 @@ public class MainController extends ViewSupport {
         loadEvaluations();
     }
 
-    /** Recharge les évaluations du cours puis actualise les onglets. */
+    /**
+     * Recharge les évaluations du cours puis actualise les onglets.
+     * @throws Exception si le chargement des évaluations ou des onglets échoue
+     */
     private void loadEvaluations() throws Exception {
         loading = true;
         try {
@@ -256,7 +340,10 @@ public class MainController extends ViewSupport {
         refreshAll();
     }
 
-    /** Restaure l'évaluation mémorisée avec sa session et son cours au démarrage. */
+    /**
+     * Restaure l'évaluation mémorisée avec sa session et son cours au démarrage.
+     * @throws Exception si le chargement de la sélection mémorisée échoue
+     */
     private void restoreLastEvaluation() throws Exception {
         List<Map<String, Object>> saved = db.query(
                 "SELECT s.id session_id,c.id course_id,e.id evaluation_id FROM application_state a "
@@ -283,12 +370,20 @@ public class MainController extends ViewSupport {
         refreshAll();
     }
 
-    /** Rétablit une sélection précédente si elle existe encore dans la liste. */
+    /**
+     * Rétablit une sélection précédente si elle existe encore dans la liste.
+     * @param combo liste déroulante dont la sélection doit être mise à jour
+     * @param selected ligne précédemment sélectionnée
+     */
     private void restoreSelection(ComboBox<Row> combo, Row selected) {
         if (selected != null) selectById(combo, selected.id());
     }
 
-    /** Sélectionne la ligne correspondant à un identifiant dans une liste déroulante. */
+    /**
+     * Sélectionne la ligne correspondant à un identifiant dans une liste déroulante.
+     * @param combo liste déroulante dont la sélection doit être mise à jour
+     * @param id identifiant de la ligne à sélectionner
+     */
     private void selectById(ComboBox<Row> combo, long id) {
         combo.getItems().stream().filter(row -> row.id() == id).findFirst().ifPresent(combo::setValue);
     }
@@ -310,7 +405,10 @@ public class MainController extends ViewSupport {
     /** Ouvre la recherche des copies ayant reçu un bloc ou un commentaire précis. */
     @FXML private void showAssignedCopies() { safe(this::displayAssignedCopies); }
 
-    /** Présente un sélecteur de blocs et commentaires avec les copies ayant reçu l'élément choisi. */
+    /**
+     * Présente un sélecteur de blocs et commentaires avec les copies ayant reçu l'élément choisi.
+     * @throws Exception si le chargement des éléments de la grille échoue
+     */
     private void displayAssignedCopies() throws Exception {
         long evaluation = evaluationId();
         List<AssignedItem> items = db.query(
@@ -360,14 +458,19 @@ public class MainController extends ViewSupport {
         VBox.setVgrow(itemSelector, Priority.ALWAYS);
         itemSelector.setCellFactory(view -> new ListCell<>() {
             private final Label heading = new Label();
+            private final Label context = new Label();
             private final Label preview = new Label();
-            private final VBox cellContent = new VBox(2, heading, preview);
+            private final VBox cellContent = new VBox(2, heading, context, preview);
 
             {
                 heading.getStyleClass().add("section-title");
                 heading.setWrapText(true);
                 heading.setMaxWidth(Double.MAX_VALUE);
                 heading.prefWidthProperty().bind(widthProperty().subtract(24));
+                context.setWrapText(true);
+                context.setMaxWidth(Double.MAX_VALUE);
+                context.prefWidthProperty().bind(widthProperty().subtract(24));
+                context.getStyleClass().add("validation-hint");
                 preview.setWrapText(true);
                 preview.setMaxWidth(Double.MAX_VALUE);
                 preview.prefWidthProperty().bind(widthProperty().subtract(24));
@@ -381,8 +484,8 @@ public class MainController extends ViewSupport {
                 if (empty || item == null) {
                     setGraphic(null);
                 } else {
-                    heading.setText(item.type() + " — " + item.criterion()
-                            + (item.level().isBlank() ? "" : " / " + item.level()));
+                    heading.setText(item.type());
+                    context.setText(item.criterion() + (item.level().isBlank() ? "" : " / " + item.level()));
                     String text = item.text().replaceAll("\\s+", " ").trim();
                     preview.setText(text.length() > 100 ? text.substring(0, 97) + "..." : text);
                     setGraphic(cellContent);
@@ -441,9 +544,9 @@ public class MainController extends ViewSupport {
                 selectedItemContext.setText("");
                 selectedItemText.clear();
             } else {
-                selectedItemTitle.setText(selected.type() + " — " + selected.criterion());
-                selectedItemContext.setText(selected.level().isBlank()
-                        ? "Commentaire" : "Niveau : " + selected.level());
+                selectedItemTitle.setText(selected.type());
+                selectedItemContext.setText("Critère : " + selected.criterion()
+                        + (selected.level().isBlank() ? "" : " / Niveau : " + selected.level()));
                 selectedItemText.setText(selected.text());
             }
             safe(() -> loadAssignedCopies(evaluation, selected, copyList, copyCount));
@@ -453,7 +556,14 @@ public class MainController extends ViewSupport {
         dialog.showAndWait();
     }
 
-    /** Actualise la liste des copies ayant reçu l'élément sélectionné. */
+    /**
+     * Actualise la liste des copies ayant reçu l'élément sélectionné.
+     * @param evaluation identifiant de l'évaluation
+     * @param item élément de grille dont les copies sont recherchées
+     * @param copyList liste des copies à actualiser
+     * @param copyCount libellé du nombre de copies à actualiser
+     * @throws Exception si la recherche des copies en base échoue
+     */
     private void loadAssignedCopies(long evaluation, AssignedItem item, ListView<Row> copyList,
                                     Label copyCount) throws Exception {
         if (item == null) {
@@ -479,7 +589,10 @@ public class MainController extends ViewSupport {
         copyList.getItems().setAll(assignedCopies);
         copyCount.setText("Copies trouvées : " + assignedCopies.size());
     }
-    /** Demande un nom de session, l'enregistre et sélectionne la session créée. */
+    /**
+     * Demande un nom de session, l'enregistre et sélectionne la session créée.
+     * @throws Exception si l'enregistrement ou le rechargement des sessions échoue
+     */
     private void createSession() throws Exception {
         Optional<List<String>> fields = form("Nouvelle session", new String[]{"Nom"},
                 values -> notBlank(values.get(0)), "Le nom est obligatoire.");
@@ -489,7 +602,10 @@ public class MainController extends ViewSupport {
         selectById(sessions, id);
     }
 
-    /** Modifie le nom de la session tout en conservant la sélection courante. */
+    /**
+     * Modifie le nom de la session tout en conservant la sélection courante.
+     * @throws Exception si l'enregistrement ou le rechargement des sessions échoue
+     */
     private void renameSession() throws Exception {
         Row session = sessions.getValue();
         id(session, "Sélectionnez une session.");
@@ -502,7 +618,10 @@ public class MainController extends ViewSupport {
         selectById(sessions, session.id());
     }
 
-    /** Crée et sélectionne un cours dans la session courante. */
+    /**
+     * Crée et sélectionne un cours dans la session courante.
+     * @throws Exception si l'enregistrement ou le rechargement des cours échoue
+     */
     private void createCourse() throws Exception {
         long session = id(sessions.getValue(), "Sélectionnez une session.");
         Optional<List<String>> fields = form("Nouveau cours", new String[]{"Nom"},
@@ -514,7 +633,10 @@ public class MainController extends ViewSupport {
         selectById(courses, id);
     }
 
-    /** Modifie le nom du cours tout en conservant la sélection courante. */
+    /**
+     * Modifie le nom du cours tout en conservant la sélection courante.
+     * @throws Exception si l'enregistrement ou le rechargement des cours échoue
+     */
     private void renameCourse() throws Exception {
         Row course = courses.getValue();
         id(course, "Sélectionnez un cours.");
@@ -527,7 +649,10 @@ public class MainController extends ViewSupport {
         selectById(courses, course.id());
     }
 
-    /** Crée et sélectionne une évaluation dans le cours courant. */
+    /**
+     * Crée et sélectionne une évaluation dans le cours courant.
+     * @throws Exception si l'enregistrement ou le rechargement des évaluations échoue
+     */
     private void createEvaluation() throws Exception {
         long course = id(courses.getValue(), "Sélectionnez un cours.");
         Optional<List<String>> fields = form("Nouvelle évaluation", new String[]{"Nom"},
@@ -539,7 +664,10 @@ public class MainController extends ViewSupport {
         selectById(evaluations, id);
     }
 
-    /** Modifie le nom de l'évaluation tout en conservant la sélection courante. */
+    /**
+     * Modifie le nom de l'évaluation tout en conservant la sélection courante.
+     * @throws Exception si l'enregistrement ou le rechargement des évaluations échoue
+     */
     private void renameEvaluation() throws Exception {
         Row evaluation = currentEvaluation();
         id(evaluation, "Sélectionnez une évaluation.");
@@ -552,7 +680,11 @@ public class MainController extends ViewSupport {
         selectById(evaluations, evaluation.id());
     }
 
-    /** Enregistre les dossiers valides en préservant la racine des copies déjà importées. */
+    /**
+     * Enregistre les dossiers valides en préservant la racine des copies déjà importées.
+     * @throws Exception si le dialogue ne peut pas être chargé, si les dossiers sont invalides
+     *                   ou si la lecture ou l'enregistrement des données échoue
+     */
     private void configurePaths() throws Exception {
         long evaluationId = evaluationId();
         Map<String, Object> evaluation = currentEvaluation().data();

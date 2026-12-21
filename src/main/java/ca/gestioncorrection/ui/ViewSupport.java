@@ -13,6 +13,7 @@ import javafx.stage.Stage;
 import java.io.IOException;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
+import java.nio.file.Path;
 import java.text.DecimalFormat;
 import java.text.DecimalFormatSymbols;
 import java.util.ArrayList;
@@ -37,37 +38,66 @@ abstract class ViewSupport {
     /** Coordinateur des sélections et des onglets. */
     protected MainController main;
 
+    /** Initialise le support commun des contrôleurs. */
+    ViewSupport() {}
+
     /** Représente une action d'interface susceptible de produire une exception. */
     @FunctionalInterface
     protected interface Action {
-        /** Exécute l'action afin que l'appelant puisse afficher toute erreur. */
+        /**
+         * Exécute l'action afin que l'appelant puisse afficher toute erreur.
+         * @throws Exception si l'action échoue
+         */
         void run() throws Exception;
     }
 
-    /** Partage le contrôleur principal, la base et la fenêtre avec un onglet. */
+    /**
+     * Partage le contrôleur principal, la base et la fenêtre avec un onglet.
+     * @param main contrôleur principal partagé
+     * @param db base de données utilisée
+     * @param stage fenêtre principale
+     */
     void configure(MainController main, Database db, Stage stage) {
         this.main = main;
         this.db = db;
         this.stage = stage;
     }
 
-    /** Configure une liste de lignes pour envelopper leur libellé selon la largeur disponible. */
+    /**
+     * Configure une liste de lignes pour envelopper leur libellé selon la largeur disponible.
+     * @param list liste à configurer
+     */
     protected static void wrapRows(ListView<Row> list) {
         wrapRows(list, row -> false);
     }
 
-    /** Configure une liste et met en évidence les lignes correspondant au prédicat fourni. */
+    /**
+     * Configure une liste et met en évidence les lignes correspondant au prédicat fourni.
+     * @param list liste à configurer
+     * @param highlighted prédicat identifiant les lignes choisies
+     */
     protected static void wrapRows(ListView<Row> list, Predicate<Row> highlighted) {
         wrapRows(list, highlighted, row -> false);
     }
 
-    /** Configure une liste avec des états visuels pour les lignes choisies et incomplètes. */
+    /**
+     * Configure une liste avec des états visuels pour les lignes choisies et incomplètes.
+     * @param list liste à configurer
+     * @param highlighted prédicat identifiant les lignes choisies
+     * @param pointsMissing prédicat identifiant les lignes dont les points manquent
+     */
     protected static void wrapRows(ListView<Row> list, Predicate<Row> highlighted,
                                    Predicate<Row> pointsMissing) {
         wrapRows(list, highlighted, pointsMissing, row -> false);
     }
 
-    /** Configure une liste avec des états visuels pour les lignes choisies, incomplètes ou corrigées. */
+    /**
+     * Configure une liste avec des états visuels pour les lignes choisies, incomplètes ou corrigées.
+     * @param list liste à configurer
+     * @param highlighted prédicat identifiant les lignes choisies
+     * @param pointsMissing prédicat identifiant les lignes dont les points manquent
+     * @param corrected prédicat identifiant les lignes corrigées
+     */
     protected static void wrapRows(ListView<Row> list, Predicate<Row> highlighted,
                                    Predicate<Row> pointsMissing, Predicate<Row> corrected) {
         PseudoClass highlightedState = PseudoClass.getPseudoClass("chosen");
@@ -110,11 +140,11 @@ abstract class ViewSupport {
         } catch (Exception exception) {
             exception.printStackTrace();
             Alert alert = new Alert(Alert.AlertType.ERROR);
-            UiStyles.apply(alert.getDialogPane());
             alert.initOwner(stage);
             alert.setTitle("Erreur");
             alert.setHeaderText("L'opération n'a pas pu être terminée.");
             alert.setContentText(exception.getMessage() == null ? exception.toString() : exception.getMessage());
+            UiStyles.apply(alert);
             alert.showAndWait();
         }
     }
@@ -127,7 +157,7 @@ abstract class ViewSupport {
      */
     protected boolean confirm(String title, String text) {
         Alert alert = new Alert(Alert.AlertType.CONFIRMATION, text, ButtonType.OK, ButtonType.CANCEL);
-        UiStyles.apply(alert.getDialogPane());
+        UiStyles.apply(alert);
         alert.initOwner(stage);
         alert.setTitle(title);
         alert.setHeaderText(title);
@@ -140,10 +170,56 @@ abstract class ViewSupport {
      */
     protected void info(String text) {
         Alert alert = new Alert(Alert.AlertType.INFORMATION, text, ButtonType.OK);
-        UiStyles.apply(alert.getDialogPane());
+        UiStyles.apply(alert);
         alert.initOwner(stage);
         alert.setHeaderText(null);
         alert.showAndWait();
+    }
+
+    /**
+     * Présente le dossier et le fichier exportés dans des zones lisibles et sélectionnables.
+     * @param message résultat de l'export
+     * @param directory dossier de destination
+     * @param filename nom du fichier, ou {@code null} pour un export en série
+     */
+    protected void infoExport(String message, Path directory, Path filename) {
+        Alert alert = new Alert(Alert.AlertType.INFORMATION, "", ButtonType.OK);
+        UiStyles.apply(alert.getDialogPane());
+        alert.initOwner(stage);
+        alert.setTitle("Export terminé");
+        alert.setHeaderText(message);
+        Path directoryName = directory.getFileName();
+        VBox content = new VBox(6,
+                exportPathField("Dossier d'export",
+                        directoryName == null ? directory.toString() : directoryName.toString(), "exportDirectoryName", 2),
+                exportPathField("Chemin du dossier", directory.toString(), "exportDirectory", 3));
+        if (filename != null) {
+            content.getChildren().add(exportPathField("Fichier exporté", filename.toString(), "exportFilename", 2));
+        }
+        alert.getDialogPane().setContent(content);
+        alert.getDialogPane().setPrefWidth(620);
+        alert.setResizable(true);
+        alert.showAndWait();
+    }
+
+    /**
+     * Conserve les chemins longs accessibles, même sans espace permettant une coupure naturelle.
+     * @param caption libellé du champ
+     * @param value chemin à afficher
+     * @param id identifiant du champ de texte
+     * @param rows nombre de lignes préférées
+     * @return conteneur du libellé et du champ de chemin
+     */
+    private static VBox exportPathField(String caption, String value, String id, int rows) {
+        TextArea text = new TextArea(value);
+        text.setId(id);
+        text.setEditable(false);
+        text.setWrapText(true);
+        text.setPrefRowCount(rows);
+        text.setAccessibleText(caption);
+        Label label = new Label(caption);
+        label.setLabelFor(text);
+        return new VBox(4, label, text);
     }
 
     /**
@@ -245,7 +321,11 @@ abstract class ViewSupport {
         return Objects.toString(row.get(key), "");
     }
 
-    /** Formate un nombre sans décimale s'il est entier et avec au plus une sinon. */
+    /**
+     * Formate un nombre sans décimale s'il est entier et avec au plus une sinon.
+     * @param value valeur numérique à formater
+     * @return représentation arrondie du nombre
+     */
     protected static String formatNumber(Object value) {
         DecimalFormat format = new DecimalFormat("0.#", DecimalFormatSymbols.getInstance(Locale.ROOT));
         format.setRoundingMode(RoundingMode.HALF_UP);

@@ -26,19 +26,36 @@ import java.util.Optional;
  * @author AI
  */
 public class DirectoryDialog {
+    /** Champ du dossier des copies. */
     @FXML private TextField source;
+    /** Champ du dossier des exportations. */
     @FXML private TextField destination;
+    /** Commande de sélection du dossier des copies. */
     @FXML private Button chooseSourceButton;
+    /** Indication relative aux dossiers configurés. */
     @FXML private Label pathsHint;
+    /** Fenêtre propriétaire du dialogue et des sélecteurs de dossiers. */
     private Stage owner;
 
     /** Crée le contrôleur instancié par le chargeur FXML. */
     public DirectoryDialog() {}
 
-    /** Contient les chemins confirmés dans le dialogue, éventuellement vides. */
+    /**
+     * Contient les chemins confirmés dans le dialogue, éventuellement vides.
+     * @param copies chemin du dossier des copies
+     * @param exports chemin du dossier des exportations
+     */
     record Paths(String copies, String exports) {}
 
-    /** Charge le dialogue et bloque la modification de la source lorsque des copies sont importées. */
+    /**
+     * Charge le dialogue et bloque la modification de la source lorsque des copies sont importées.
+     * @param owner fenêtre propriétaire
+     * @param copies chemin initial des copies
+     * @param exports chemin initial des exportations
+     * @param copiesLocked indique si le chemin des copies doit rester inchangé
+     * @return chemins confirmés, ou résultat vide si le dialogue est annulé
+     * @throws IOException si le chargement du dialogue FXML échoue
+     */
     static Optional<Paths> show(Stage owner, String copies, String exports, boolean copiesLocked) throws IOException {
         FXMLLoader loader = new FXMLLoader(DirectoryDialog.class.getResource("directory-dialog.fxml"));
         Parent content = loader.load();
@@ -68,7 +85,11 @@ public class DirectoryDialog {
         return dialog.showAndWait();
     }
 
-    /** Accepte un chemin vide ou un dossier existant qui n'est pas un lien symbolique. */
+    /**
+     * Accepte un chemin vide ou un dossier existant qui n'est pas un lien symbolique.
+     * @param value chemin à valider
+     * @return {@code true} si le chemin est vide ou désigne un dossier accepté
+     */
     private static boolean validDirectory(String value) {
         if (value.isBlank()) return true;
         try {
@@ -83,7 +104,10 @@ public class DirectoryDialog {
     /** Ouvre le sélecteur pour le dossier d'exports. */
     @FXML private void chooseDestination() { chooseDirectory(destination); }
 
-    /** Remplace le champ seulement si l'utilisateur choisit un dossier. */
+    /**
+     * Remplace le champ seulement si l'utilisateur choisit un dossier.
+     * @param field champ à mettre à jour avec le dossier choisi
+     */
     private void chooseDirectory(TextField field) {
         var selected = new DirectoryChooser().showDialog(owner);
         if (selected != null) field.setText(selected.getAbsolutePath());
