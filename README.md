@@ -1,6 +1,6 @@
 # Gestion de correction
 
-![Version 0.0.4](https://img.shields.io/badge/version-0.0.4-blue)
+![Version 0.1.1](https://img.shields.io/badge/version-0.0.4-blue)
 [![Tests](https://github.com/thecakeisreal/gestion-correction/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/thecakeisreal/gestion-correction/actions/workflows/tests.yml)
 [![AI Generated](https://www.aihonestybadge.com/badges/ai-generated-small.svg)](https://www.aihonestybadge.com)
 
@@ -35,6 +35,8 @@ Sauvegardez aussi régulièrement le dossier de données lorsque l'application e
 ### Construire les installateurs
 
 Pour construire les installateurs, utilisez un JDK 25. Sur Windows, installez WiX et ses extensions Util et UI, puis exécutez `.\gradlew.bat jpackage`. Sur macOS, exécutez `bash gradlew jpackage` sur un Mac. Les fichiers sont produits dans `build/jpackage`. La signature Windows et la signature/notarisation Apple exigent des certificats distincts et ne sont pas configurées ; les systèmes peuvent avertir ou bloquer les paquets non signés. Vérifiez le paquet macOS sur les versions et architectures cibles avant distribution.
+
+L'action GitHub **Installateur Windows** construit aussi l'installateur à chaque mise à jour de `main` et peut être lancée manuellement depuis l'onglet Actions. Téléchargez l'artefact `installateur-windows` dans les résultats de l'exécution. Cet installateur n'est pas signé; le paquet macOS doit être construit séparément.
 
 ### Exécution depuis le code source
 

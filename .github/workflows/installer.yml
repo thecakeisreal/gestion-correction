@@ -1,0 +1,67 @@
+# Construit l'installateur Windows après une mise à jour de main ou sur demande.
+name: Installateur Windows
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    runs-on: windows-2022
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+      DOTNET_NOLOGO: 'true'
+    steps:
+      - name: Récupérer le projet
+        uses: actions/checkout@v6
+
+      - name: Installer Java 25
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: gradle
+
+      - name: Installer le runtime .NET pour WiX
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '6.0.x'
+
+      # WiX 5 et ses extensions doivent être accessibles à jpackage.
+      - name: Installer WiX et ses extensions
+        shell: pwsh
+        run: |
+          $wixDir = Join-Path $env:RUNNER_TEMP 'wix'
+          dotnet tool install wix --version 5.0.2 --tool-path $wixDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $wix = Join-Path $wixDir 'wix.exe'
+          & $wix extension add -g 'WixToolset.UI.wixext/5.0.2'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $wix extension add -g 'WixToolset.Util.wixext/5.0.2'
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $wixDir | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Construire et créer l'installateur
+        shell: pwsh
+        run: .\gradlew.bat build jpackage --no-daemon
+
+      - name: Vérifier l'installateur
+        id: installer
+        shell: pwsh
+        run: |
+          $installers = @(Get-ChildItem -LiteralPath 'build\jpackage' -Filter '*.exe' -File)
+          if ($installers.Count -ne 1) {
+            throw "Un seul installateur est attendu; nombre trouvé : $($installers.Count)."
+          }
+          "path=$($installers[0].FullName)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+
+      - name: Publier l'installateur
+        uses: actions/upload-artifact@v4
+        with:
+          name: installateur-windows
+          path: ${{ steps.installer.outputs.path }}
+          if-no-files-found: error
