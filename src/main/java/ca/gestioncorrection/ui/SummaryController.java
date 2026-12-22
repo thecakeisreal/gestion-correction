@@ -4,6 +4,7 @@ import ca.gestioncorrection.persistence.Database;
 import javafx.beans.property.ReadOnlyStringWrapper;
 import javafx.css.PseudoClass;
 import javafx.fxml.FXML;
+import javafx.scene.control.Button;
 import javafx.scene.control.Label;
 import javafx.scene.control.TableCell;
 import javafx.scene.control.TableColumn;
@@ -57,6 +58,8 @@ public class SummaryController extends ViewSupport {
     @FXML private TableColumn<SummaryRow, String> statusColumn;
     /** Colonne du dossier de la copie. */
     @FXML private TableColumn<SummaryRow, String> folderColumn;
+    /** Colonne de l'action d'ouverture directe de la copie. */
+    @FXML private TableColumn<SummaryRow, String> openCopyColumn;
     /** Libellé d'information de la synthèse. */
     @FXML private Label summaryInfo;
     /** Avertissement concernant les corrections incomplètes. */
@@ -82,6 +85,29 @@ public class SummaryController extends ViewSupport {
         statusColumn.setCellValueFactory(cell -> new ReadOnlyStringWrapper(cell.getValue().status()));
         folderColumn.setCellValueFactory(cell ->
                 new ReadOnlyStringWrapper(text(cell.getValue().copy().data(), "dossier")));
+        openCopyColumn.setCellValueFactory(cell -> new ReadOnlyStringWrapper("Ouvrir"));
+        openCopyColumn.setCellFactory(column -> new TableCell<>() {
+            private final Button openButton = new Button("Ouvrir");
+
+            {
+                openButton.setMaxWidth(Double.MAX_VALUE);
+                openButton.setOnAction(event -> {
+                    if (getTableRow() != null && getTableRow().getItem() != null) {
+                        main.openCopy(getTableRow().getItem().copy());
+                    }
+                });
+            }
+
+            @Override
+            protected void updateItem(String value, boolean empty) {
+                super.updateItem(value, empty);
+                SummaryRow row = empty || getTableRow() == null ? null : getTableRow().getItem();
+                openButton.setDisable(row == null);
+                openButton.setAccessibleText(row == null ? "Ouvrir la copie"
+                        : "Ouvrir la copie " + text(row.copy().data(), "dossier"));
+                setGraphic(empty ? null : openButton);
+            }
+        });
         summaryTable.disableProperty().bind(main.evaluationProperty().isNull());
         UiStyles.tooltip(summaryTable, "Prête pour la saisie dans le système de diffusion. "
                 + "Les déductions sont affichées séparément. Pour exporter, configurez le dossier. "

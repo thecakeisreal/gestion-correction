@@ -38,6 +38,7 @@ import javafx.scene.input.MouseEvent;
 import javafx.scene.input.PickResult;
 import javafx.scene.layout.HBox;
 import javafx.scene.layout.GridPane;
+import javafx.scene.control.SplitPane;
 import javafx.scene.layout.VBox;
 import javafx.scene.paint.Color;
 import javafx.stage.Stage;
@@ -131,6 +132,7 @@ class FxmlWorkflowTest {
                     verifyNativeTitleBar(stage);
                     TabPane tabs = (TabPane) root.lookup(".tab-pane");
                     assertEquals(4, tabs.getTabs().size());
+                    assertEquals("Correction", tabs.getTabs().get(2).getText());
                     tabs.requestFocus();
                     root.applyCss();
                     root.layout();
@@ -149,6 +151,9 @@ class FxmlWorkflowTest {
                     Parent grid = (Parent) tabs.getTabs().get(0).getContent();
                     Parent copies = (Parent) tabs.getTabs().get(1).getContent();
                     Parent grading = (Parent) tabs.getTabs().get(2).getContent();
+                    SplitPane gradingSplitPane = (SplitPane) grading.lookup("#gradingSplitPane");
+                    assertEquals(3, gradingSplitPane.getItems().size());
+                    assertEquals(2, gradingSplitPane.getDividerPositions().length);
                     Parent summary = copies;
                     tabs.getSelectionModel().select(3);
                     Parent emptyStatistics = (Parent) tabs.getTabs().get(3).getContent();
@@ -353,6 +358,8 @@ class FxmlWorkflowTest {
                     tabs.getSelectionModel().select(1);
                     tabs.applyCss();
                     tabs.layout();
+                    gradingSplitPane.setDividerPosition(0, 0.3);
+                    assertEquals(0.3, gradingSplitPane.getDividerPositions()[0], 0.02);
                     assertNotNull(tabs.getBorder());
                     assertFalse(tabs.getBorder().getStrokes().isEmpty());
                     Button addStudents = (Button) copies.lookup("#addStudentsButton");
@@ -391,6 +398,18 @@ class FxmlWorkflowTest {
                     assertFalse(addStudents.getTooltip().isShowing());
                     summaryTable.applyCss();
                     summaryTable.layout();
+                    Button openSecondCopy = summaryTable.lookupAll(".table-cell").stream()
+                            .filter(TableCell.class::isInstance).map(TableCell.class::cast)
+                            .filter(cell -> cell.getTableColumn() == summaryTable.getColumns().get(8))
+                            .filter(cell -> cell.getTableRow().getItem() instanceof SummaryController.SummaryRow row
+                                    && row.copy().id() == secondCopy)
+                            .map(TableCell::getGraphic).filter(Button.class::isInstance).map(Button.class::cast)
+                            .findFirst().orElseThrow();
+                    openSecondCopy.fire();
+                    assertEquals(2, tabs.getSelectionModel().getSelectedIndex());
+                    assertEquals(secondCopy, main.selectedCopy().id());
+                    tabs.getSelectionModel().select(1);
+                    selectSummaryCopy(summaryTable, firstCopy);
                     selectSummaryCopy(summaryTable, secondCopy);
                     assertEquals(secondCopy, main.selectedCopy().id());
                     selectSummaryCopy(summaryTable, firstCopy);
@@ -438,6 +457,7 @@ class FxmlWorkflowTest {
                     assertTrue(grid.lookup("#modifyCriterionButton").isDisabled());
                     assertTrue(grid.lookup("#addBlockButton").isDisabled());
                     assertTrue(grid.lookup("#resetBlocksButton").isDisabled());
+                    assertTrue(grid.lookup("#deleteBlockButton").isDisabled());
                     assertTrue(grid.lookup("#deleteCriterionButton").isDisabled());
                     assertTrue(grid.lookup("#deleteLevelButton").isDisabled());
                     assertEquals("Total des points : 10", ((javafx.scene.control.Label) grid.lookup("#totalPoints")).getText());
@@ -486,7 +506,6 @@ class FxmlWorkflowTest {
                     assertFalse(grid.lookup("#deleteLevelButton").isDisabled());
                     assertTrue(grid.lookup("#modifyBlockButton").isDisabled());
                     assertEquals(3, ((ListView<?>) grid.lookup("#blocks")).getItems().size());
-
                     selectSummaryCopy(summaryTable, firstCopy);
                     assertFalse(menuItem(copies, "anonymiseButton").isDisable());
                     assertTrue(menuItem(copies, "deanonymiseButton").isDisable());
@@ -560,6 +579,7 @@ class FxmlWorkflowTest {
                     ListView<?> criteria = (ListView<?>) grading.lookup("#gradingCriteria");
                     criteria.getSelectionModel().select(0);
                     TextField criterionPoints = (TextField) grading.lookup("#criterionPoints");
+                    assertFalse(criteria.getItems().get(0).toString().contains("Pondération suggérée"));
                     assertEquals(Pos.CENTER_LEFT, ((HBox) criterionPoints.getParent()).getAlignment());
                     assertEquals(0, ((Number) ((Row) criteria.getItems().get(0)).data()
                             .get("points_entered")).intValue());
@@ -572,18 +592,11 @@ class FxmlWorkflowTest {
                             .anyMatch(cell -> cell.getItem() instanceof Row row && row.id() == criterion
                                     && cell.getPseudoClassStates().contains(
                                             PseudoClass.getPseudoClass("points-missing"))));
-                    List<Button> quickButtons = ((javafx.scene.layout.FlowPane) grading.lookup("#quickPoints"))
-                            .getChildren().stream().map(Button.class::cast).toList();
-                    assertEquals(List.of("10", "9", "8", "7", "6", "5",
-                            "4", "3", "2", "1", "0"),
-                            quickButtons.stream().map(Button::getText).toList());
-                    assertEquals("100% de la pondération", quickButtons.get(0).getTooltip().getText());
-                    assertEquals("0% de la pondération", quickButtons.get(10).getTooltip().getText());
-                    assertFalse(quickButtons.get(5).isDisabled());
+                    assertNull(grading.lookup("#quickPoints"));
                     database.execute("INSERT INTO choix(copie_id,critere_id,bloc_id,serie_id) "
                                     + "VALUES(?,?,?,(SELECT serie_id FROM bloc WHERE id=?))",
                             firstCopy, criterion, block, block);
-                    quickButtons.get(5).fire();
+                    criterionPoints.setText("5");
                     assertEquals(5.0, ((Number) database.query(
                             "SELECT points FROM note WHERE copie_id=? AND cible=?",
                             firstCopy, "C:" + criterion).get(0).get("points")).doubleValue());
@@ -620,11 +633,9 @@ class FxmlWorkflowTest {
                     main.refreshAll();
                     assertEquals("Note totale : 2.9 points", copyTotal.getText());
                     assertEquals("2.9 (2.9 %)", summaryTable.getColumns().get(5).getCellData(0));
-                    assertEquals("100", quickButtons.get(0).getText());
                     database.execute("UPDATE critere SET ponderation=10 WHERE id=?", criterion);
                     main.refreshAll();
                     assertEquals("Note totale : 2.9 points (29 %)", copyTotal.getText());
-                    assertEquals("10", quickButtons.get(0).getText());
                     ListView<?> blocks = (ListView<?>) grading.lookup("#gradingBlocks");
                     assertTrue(blocks.getItems().stream().map(Object::toString)
                             .anyMatch(label -> label.contains("Bien 0 – 59 — critère 0 – 5.9")));
@@ -658,7 +669,7 @@ class FxmlWorkflowTest {
                     clickBlock(blocks, 1);
                     assertEquals(1, database.query("SELECT * FROM choix WHERE copie_id=? AND critere_id=?",
                             firstCopy, criterion).size());
-                    ListView<?> comments = (ListView<?>) grading.lookup("#comments");
+                    ListView<?> comments = (ListView<?>) grading.lookup("#criterionComments");
                     assertEquals(1, comments.getItems().size());
                     blocks.getSelectionModel().clearSelection();
                     assertEquals(1, comments.getItems().size());
@@ -758,8 +769,9 @@ class FxmlWorkflowTest {
                     database.insert("INSERT INTO commentaire_choisi(copie_id,critere_id,commentaire_id) VALUES(?,?,?)",
                             secondCopy, criterion, deletableComment);
                     main.refreshGrading();
-                    assertTrue(commentCheckBox(comments, deletableComment).isSelected());
-                    interactWithDialog(stage, commentButton(comments, deletableComment, "delete"), dialog -> {
+                    ListView<?> deletableIndicatorComments = (ListView<?>) grading.lookup("#comments");
+                    assertTrue(commentCheckBox(deletableIndicatorComments, deletableComment).isSelected());
+                    interactWithDialog(stage, commentButton(deletableIndicatorComments, deletableComment, "delete"), dialog -> {
                         assertTrue(dialog.getContentText().contains("2 copies"));
                         assertTextFullyVisible(dialog);
                     });
@@ -867,6 +879,24 @@ class FxmlWorkflowTest {
                         inputs.get(1).setText("59,1");
                         assertFalse(dialog.lookupButton(ButtonType.OK).isDisabled());
                     });
+                    ListView<?> gridBlocks = (ListView<?>) grid.lookup("#blocks");
+                    Row blockToRemove = gridBlocks.getItems().stream().map(Row.class::cast)
+                            .filter(row -> row.toString().contains("Deuxième bloc faible"))
+                            .findFirst().orElseThrow();
+                    database.execute("INSERT OR IGNORE INTO choix(copie_id,critere_id,bloc_id) VALUES(?,?,?)",
+                            firstCopy, criterion, blockToRemove.id());
+                    gridBlocks.getSelectionModel().select(gridBlocks.getItems().indexOf(blockToRemove));
+                    Button deleteBlockButton = (Button) grid.lookup("#deleteBlockButton");
+                    assertFalse(deleteBlockButton.isDisabled());
+                    interactWithDialog(stage, deleteBlockButton, dialog -> {
+                        assertTrue(dialog.getContentText().contains("Deuxième bloc faible"));
+                        assertTrue(dialog.getContentText().contains("Faible"));
+                    });
+                    assertTrue(database.query("SELECT id FROM bloc WHERE id=?", blockToRemove.id()).isEmpty());
+                    assertTrue(database.query("SELECT * FROM choix WHERE bloc_id=?", blockToRemove.id()).isEmpty());
+                    assertTrue(gridBlocks.getItems().stream().map(Object::toString)
+                            .anyMatch(label -> label.contains("Description faible")));
+                    assertEquals(2, gridBlocks.getItems().size());
                     interactWithDialog(stage, (Button) grid.lookup("#resetBlocksButton"), dialog ->
                             assertTrue(dialog.getContentText().contains("conservés")));
                     assertEquals(0, database.query("SELECT id FROM bloc WHERE critere_id=?", criterion).size());
@@ -994,17 +1024,62 @@ class FxmlWorkflowTest {
                     VBox indicatorPointsContainer = (VBox) grading.lookup("#indicatorPointsContainer");
                     assertTrue(indicatorPointsContainer.isVisible());
                     assertEquals(2, indicatorPointsContainer.getChildren().size());
-                    TextField indicatorPoints = (TextField) ((HBox) indicatorPointsContainer
-                            .getChildren().get(0)).getChildren().get(1);
-                    TextField secondaryIndicatorPoints = (TextField) ((HBox) indicatorPointsContainer
-                            .getChildren().get(1)).getChildren().get(1);
-                    assertTrue(((javafx.scene.control.Label) ((HBox) indicatorPointsContainer
-                            .getChildren().get(0)).getChildren().get(0)).getText().contains("2"));
-                    indicatorPoints.setText("2.6");
-                    assertTrue(((javafx.scene.control.Label) grading.lookup("#indicatorPointsHint")).isVisible());
                     long createdIndicator = ((Number) database.query(
                             "SELECT id FROM indicateur WHERE critere_id=? ORDER BY ordre,id LIMIT 1",
                             createdCriterion).get(0).get("id")).longValue();
+                    CheckBox criterionCommentScope = (CheckBox) grading.lookup("#criterionCommentScope");
+                    assertTrue(criterionCommentScope.isVisible());
+                    assertFalse(criterionCommentScope.isSelected());
+                    interactWithDialog(stage, (Button) grading.lookup("#addCommentButton"), dialog -> {
+                        List<TextInputControl> inputs = formInputs(dialog);
+                        inputs.get(0).setText("Commentaire lié au premier indicateur");
+                        inputs.get(1).setText("0.5");
+                    });
+                    long indicatorComment = ((Number) database.query(
+                            "SELECT id FROM commentaire WHERE texte=?", "Commentaire lié au premier indicateur")
+                            .get(0).get("id")).longValue();
+                    assertEquals(createdIndicator, ((Number) database.query(
+                            "SELECT indicateur_id FROM commentaire WHERE id=?", indicatorComment)
+                            .get(0).get("indicateur_id")).longValue());
+                    criterionCommentScope.setSelected(true);
+                    interactWithDialog(stage, (Button) grading.lookup("#addCommentButton"), dialog -> {
+                        List<TextInputControl> inputs = formInputs(dialog);
+                        inputs.get(0).setText("Commentaire lié au critère");
+                        inputs.get(1).setText("0.5");
+                    });
+                    long criterionScopedComment = ((Number) database.query(
+                            "SELECT id FROM commentaire WHERE texte=?", "Commentaire lié au critère")
+                            .get(0).get("id")).longValue();
+                    assertNull(database.query("SELECT indicateur_id FROM commentaire WHERE id=?",
+                            criterionScopedComment).get(0).get("indicateur_id"));
+                    @SuppressWarnings("unchecked")
+                    ListView<Row> criterionComments = (ListView<Row>) grading.lookup("#criterionComments");
+                    assertTrue(criterionComments.getItems().stream()
+                            .anyMatch(row -> row.id() == criterionScopedComment));
+                    criterionCommentScope.setSelected(false);
+                    @SuppressWarnings("unchecked")
+                    ListView<Row> indicatorComments = (ListView<Row>) grading.lookup("#comments");
+                    assertTrue(indicatorComments.getItems().stream().anyMatch(row -> row.id() == indicatorComment));
+                    gradingIndicators.getSelectionModel().select(1);
+                    assertTrue(indicatorComments.getItems().stream().noneMatch(row -> row.id() == indicatorComment));
+                    gradingIndicators.getSelectionModel().select(0);
+                    assertTrue(indicatorComments.getItems().stream().anyMatch(row -> row.id() == indicatorComment));
+
+                    HBox firstIndicatorRow = (HBox) indicatorPointsContainer.getChildren().get(0);
+                    HBox secondIndicatorRow = (HBox) indicatorPointsContainer.getChildren().get(1);
+                    TextField indicatorPoints = (TextField) firstIndicatorRow.getChildren().get(1);
+                    TextField secondaryIndicatorPoints = (TextField) secondIndicatorRow.getChildren().get(1);
+                    assertTrue(((javafx.scene.control.Label) firstIndicatorRow.getChildren().get(0))
+                            .getText().contains("2"));
+                    assertNull(grading.lookup("#quickPoints-" + secondaryIndicator));
+                    secondaryIndicatorPoints.setText("0.5");
+                    assertEquals(0.5, ((Number) database.query(
+                            "SELECT points FROM note WHERE copie_id=? AND cible=?",
+                            firstCopy, "I:" + createdCriterion + ":" + secondaryIndicator)
+                            .get(0).get("points")).doubleValue());
+                    secondaryIndicatorPoints.setText("");
+                    indicatorPoints.setText("2.6");
+                    assertTrue(((javafx.scene.control.Label) grading.lookup("#indicatorPointsHint")).isVisible());
                     assertTrue(database.query("SELECT * FROM note WHERE copie_id=? AND cible=?",
                             firstCopy, "I:" + createdCriterion + ":" + createdIndicator).isEmpty());
                     indicatorPoints.setText("2");
@@ -1039,6 +1114,18 @@ class FxmlWorkflowTest {
                     assertEquals("CRITERE", database.query(
                             "SELECT mode_points FROM critere WHERE id=?", createdCriterion)
                             .get(0).get("mode_points"));
+                    assertFalse(criterionCommentScope.isVisible());
+                    interactWithDialog(stage, (Button) grading.lookup("#addCommentButton"), dialog -> {
+                        List<TextInputControl> inputs = formInputs(dialog);
+                        inputs.get(0).setText("Commentaire par indicateur en mode critère");
+                        inputs.get(1).setText("0.5");
+                    });
+                    long criterionModeIndicatorComment = ((Number) database.query(
+                            "SELECT id FROM commentaire WHERE texte=?",
+                            "Commentaire par indicateur en mode critère").get(0).get("id")).longValue();
+                    assertEquals(createdIndicator, ((Number) database.query(
+                            "SELECT indicateur_id FROM commentaire WHERE id=?", criterionModeIndicatorComment)
+                            .get(0).get("indicateur_id")).longValue());
 
                     long criterionBlock = database.insert("INSERT INTO bloc(critere_id,niveau_id,texte) VALUES(?,?,?)",
                             createdCriterion, level, "Bloc du critère supprimé");
@@ -1201,7 +1288,7 @@ class FxmlWorkflowTest {
                             .filter(row -> row.id() == sharedBlock).findFirst().orElseThrow();
                     assertEquals(0, ((Number) linkedBlock.data().get("selected")).intValue());
                     @SuppressWarnings("unchecked")
-                    ListView<Row> linkedComments = (ListView<Row>) grading.lookup("#comments");
+                    ListView<Row> linkedComments = (ListView<Row>) grading.lookup("#criterionComments");
                     Row linkedComment = linkedComments.getItems().stream().map(Row.class::cast)
                             .filter(row -> row.id() == comment).findFirst().orElseThrow();
                     assertEquals(1.5, ((Number) linkedComment.data().get("perte_override")).doubleValue());
@@ -1632,7 +1719,7 @@ class FxmlWorkflowTest {
                             "SELECT critere_id FROM commentaire WHERE id=?", movableComment)
                             .get(0).get("critere_id")).longValue());
                     interactWithDialog(stage, commentButton(linkedComments, movableComment, "move"), dialog -> {
-                        assertTrue(dialog.getHeaderText().contains("reste commun aux indicateurs"));
+                        assertTrue(dialog.getHeaderText().contains("portée choisie"));
                         ComboBox<?> destinations = (ComboBox<?>) dialog.lookup(".combo-box");
                         List<String> labels = destinations.getItems().stream().map(Object::toString).toList();
                         assertFalse(labels.stream().anyMatch(label -> label.contains("Critère étranger")));
@@ -1645,6 +1732,12 @@ class FxmlWorkflowTest {
                     assertEquals(moveTarget, ((Number) database.query(
                             "SELECT critere_id FROM commentaire WHERE id=?", movableComment)
                             .get(0).get("critere_id")).longValue());
+                    assertEquals(((Number) database.query(
+                            "SELECT id FROM indicateur WHERE critere_id=? LIMIT 1", moveTarget)
+                            .get(0).get("id")).longValue(),
+                            ((Number) database.query(
+                                    "SELECT indicateur_id FROM commentaire WHERE id=?", movableComment)
+                                    .get(0).get("indicateur_id")).longValue());
                     assertTrue(linkedComments.getItems().stream().noneMatch(row -> row.id() == movableComment));
                     gradingCriteriaForLink.getSelectionModel().select(gradingCriteriaForLink.getItems().stream()
                             .filter(row -> row.id() == linkedSource).findFirst().orElseThrow());
@@ -1659,6 +1752,12 @@ class FxmlWorkflowTest {
                     Map<String, Object> movedHidden = database.query(
                             "SELECT critere_id,masque,perte FROM commentaire WHERE id=?", hiddenMovableComment).get(0);
                     assertEquals(moveTarget, ((Number) movedHidden.get("critere_id")).longValue());
+                    assertEquals(((Number) database.query(
+                            "SELECT id FROM indicateur WHERE critere_id=? LIMIT 1", moveTarget)
+                            .get(0).get("id")).longValue(),
+                            ((Number) database.query(
+                                    "SELECT indicateur_id FROM commentaire WHERE id=?", hiddenMovableComment)
+                                    .get(0).get("indicateur_id")).longValue());
                     assertEquals(1, ((Number) movedHidden.get("masque")).intValue());
                     assertEquals(4.0, ((Number) movedHidden.get("perte")).doubleValue());
                     interactWithDialog(stage, commentButton(linkedComments, racedComment, "move"), dialog -> {
@@ -1677,7 +1776,7 @@ class FxmlWorkflowTest {
                             anotherCopy, racedComment).get(0).get("perte_override")).doubleValue());
                     gradingCriteriaForLink.getSelectionModel().select(gradingCriteriaForLink.getItems().stream()
                             .filter(row -> row.id() == linkedTarget).findFirst().orElseThrow());
-                    assertTrue(linkedComments.getItems().stream().anyMatch(row -> row.id() == movableComment));
+                    assertTrue(indicatorComments.getItems().stream().anyMatch(row -> row.id() == movableComment));
                     assertTrue(hiddenComments.getItems().stream().anyMatch(row -> row.id() == hiddenMovableComment));
                     commentButton(hiddenComments, hiddenMovableComment, "copy").fire();
                     assertEquals("(-4) Commentaire masqué à déplacer", Clipboard.getSystemClipboard().getString());

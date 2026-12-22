@@ -63,9 +63,10 @@ public final class Database implements AutoCloseable {
             migrateChoicesToMultipleSelection();
             ensureColumn("choix", "serie_id", "INTEGER REFERENCES serie_bloc(id)");
             migrateIndicatorSeries();
-            s.executeUpdate("CREATE TABLE IF NOT EXISTS commentaire (id INTEGER PRIMARY KEY, critere_id INTEGER NOT NULL REFERENCES critere(id), texte TEXT NOT NULL, perte REAL NOT NULL, masque INTEGER NOT NULL DEFAULT 0 CHECK(masque IN (0,1)))");
+            s.executeUpdate("CREATE TABLE IF NOT EXISTS commentaire (id INTEGER PRIMARY KEY, critere_id INTEGER NOT NULL REFERENCES critere(id), indicateur_id INTEGER REFERENCES indicateur(id), texte TEXT NOT NULL, perte REAL NOT NULL, masque INTEGER NOT NULL DEFAULT 0 CHECK(masque IN (0,1)))");
             migrateCommentsToCriteria();
             ensureColumn("commentaire", "masque", "INTEGER NOT NULL DEFAULT 0 CHECK(masque IN (0,1))");
+            ensureColumn("commentaire", "indicateur_id", "INTEGER REFERENCES indicateur(id)");
             s.executeUpdate("CREATE TABLE IF NOT EXISTS commentaire_choisi (copie_id INTEGER NOT NULL REFERENCES copie(id), critere_id INTEGER NOT NULL REFERENCES critere(id), commentaire_id INTEGER NOT NULL REFERENCES commentaire(id), perte_override REAL, PRIMARY KEY(copie_id,critere_id,commentaire_id))");
             migrateCommentChoicesToCriteria();
             s.executeUpdate("CREATE TABLE IF NOT EXISTS note (copie_id INTEGER NOT NULL REFERENCES copie(id), cible TEXT NOT NULL, points REAL NOT NULL, PRIMARY KEY(copie_id,cible))");

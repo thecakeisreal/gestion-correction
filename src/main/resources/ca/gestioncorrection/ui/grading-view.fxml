@@ -3,7 +3,7 @@
 <?import javafx.scene.control.*?>
 <?import javafx.scene.layout.*?>
 
-<!-- Correction d'une copie : sélection des blocs et commentaires, points par critère et export.
+<!-- Correction d'une copie : sélection des blocs et commentaires, points par critère ou indicateur et export.
      @author AI -->
 <VBox spacing="8" xmlns:fx="http://javafx.com/fxml/1" fx:controller="ca.gestioncorrection.ui.GradingController">
     <padding><Insets top="12" bottom="12"/></padding>
@@ -17,8 +17,9 @@
                wrapText="true" HBox.hgrow="ALWAYS"/>
     </HBox>
     <CheckBox fx:id="plagiarismCheckBox" text="Copie plagiée" onAction="#changePlagiarism"/>
-    <HBox spacing="10" VBox.vgrow="ALWAYS">
-        <VBox spacing="6" minWidth="200" HBox.hgrow="ALWAYS" styleClass="content-card">
+    <SplitPane fx:id="gradingSplitPane" dividerPositions="0.33, 0.66" VBox.vgrow="ALWAYS">
+        <items>
+        <VBox spacing="6" minWidth="200" styleClass="content-card">
             <Label text="Critères de la copie sélectionnée" styleClass="section-title" wrapText="true"/>
             <ListView fx:id="gradingCriteria" accessibleText="Critères de la copie sélectionnée" VBox.vgrow="ALWAYS"><placeholder><Label text="Aucun élément"/></placeholder></ListView>
             <VBox spacing="3" fx:id="criterionPointsPane">
@@ -31,8 +32,6 @@
                 </HBox>
                 <Label fx:id="criterionPointsHint" styleClass="validation-hint" wrapText="true"
                        text="Entrez un nombre positif ou nul." visible="false" managed="false"/>
-                <Label text="Points rapides selon la pondération"/>
-                <FlowPane fx:id="quickPoints" hgap="4" vgap="4"/>
             </VBox>
             <VBox fx:id="indicatorPointsContainer" spacing="6" visible="false" managed="false"/>
             <Label fx:id="indicatorPointsHint" styleClass="validation-hint" wrapText="true"
@@ -41,7 +40,7 @@
             <Button fx:id="quickCorrectionButton" text="Correction rapide (100 %)"
                     onAction="#quickCorrectCriterion" maxWidth="Infinity"/>
         </VBox>
-        <VBox spacing="6" minWidth="200" HBox.hgrow="ALWAYS" styleClass="content-card">
+        <VBox spacing="6" minWidth="200" styleClass="content-card">
             <Label text="Indicateur" styleClass="section-title"/>
             <ListView fx:id="gradingIndicators" minHeight="80" prefHeight="110" VBox.vgrow="ALWAYS">
                 <placeholder><Label text="Aucun élément"/></placeholder>
@@ -61,10 +60,18 @@
                         maxWidth="Infinity" HBox.hgrow="ALWAYS"/>
             </HBox>
         </VBox>
-        <VBox spacing="6" minWidth="200" HBox.hgrow="ALWAYS" styleClass="content-card">
-            <Label text="Commentaires du critère" styleClass="section-title" wrapText="true"/>
-            <ListView fx:id="comments" accessibleText="Commentaires du critère" prefHeight="220" VBox.vgrow="ALWAYS">
+        <VBox spacing="6" minWidth="200" styleClass="content-card">
+            <Label text="Commentaires de l'indicateur sélectionné" styleClass="section-title" wrapText="true"/>
+            <ListView fx:id="comments" accessibleText="Commentaires de l'indicateur" prefHeight="150"
+                      VBox.vgrow="ALWAYS">
                 <placeholder><Label text="Aucun élément"/></placeholder>
+            </ListView>
+            <Label text="Commentaires du critère" styleClass="section-title" wrapText="true"/>
+            <CheckBox fx:id="criterionCommentScope" text="Lier au critère plutôt qu'à l'indicateur"
+                      visible="false" managed="false"/>
+            <ListView fx:id="criterionComments" accessibleText="Commentaires du critère" prefHeight="150"
+                      VBox.vgrow="ALWAYS">
+                <placeholder><Label text="Aucun commentaire lié au critère"/></placeholder>
             </ListView>
             <Label text="Commentaires masqués" styleClass="section-title" wrapText="true"/>
             <ListView fx:id="hiddenComments" accessibleText="Commentaires masqués" prefHeight="100">
@@ -75,7 +82,8 @@
                 <Button fx:id="overrideCommentButton" text="Personnaliser la perte" onAction="#overrideComment"/>
             </FlowPane>
         </VBox>
-    </HBox>
+        </items>
+    </SplitPane>
     <VBox fx:id="deductionsPane" spacing="6" styleClass="content-card" visible="false" managed="false">
         <Label text="Déductions" styleClass="section-title" wrapText="true"/>
         <ListView fx:id="deductions" prefHeight="280"><placeholder><Label text="Aucun élément"/></placeholder></ListView>

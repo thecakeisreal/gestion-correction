@@ -88,6 +88,10 @@ public class MainController extends ViewSupport {
     @FXML private SummaryController summaryViewController;
     /** Contrôleur de l'onglet de statistiques. */
     @FXML private StatisticsController statisticsViewController;
+    /** Onglets principaux et onglet de correction utilisé par l'ouverture directe d'une copie. */
+    @FXML private TabPane mainTabs;
+    /** Onglet de correction. */
+    @FXML private Tab gradingTab;
     /** Onglet des statistiques. */
     @FXML private Tab statisticsTab;
 
@@ -205,6 +209,16 @@ public class MainController extends ViewSupport {
      */
     void selectCopy(Row copy) {
         copiesViewController.selectCopy(copy);
+    }
+
+    /**
+     * Sélectionne une copie et ouvre directement son onglet de correction.
+     * @param copy copie à corriger
+     */
+    void openCopy(Row copy) {
+        id(copy, "Sélectionnez une copie.");
+        selectCopy(copy);
+        mainTabs.getSelectionModel().select(gradingTab);
     }
 
     /**

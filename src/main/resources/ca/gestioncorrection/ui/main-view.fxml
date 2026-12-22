@@ -61,7 +61,7 @@
                         </VBox>
                     </content>
                 </Tab>
-                <Tab text="Correction et export"><content><fx:include fx:id="gradingView" source="grading-view.fxml"/></content></Tab>
+                <Tab fx:id="gradingTab" text="Correction"><content><fx:include fx:id="gradingView" source="grading-view.fxml"/></content></Tab>
                 <Tab fx:id="statisticsTab" text="Statistiques"><content><fx:include fx:id="statisticsView" source="statistics-view.fxml"/></content></Tab>
             </tabs>
         </TabPane>

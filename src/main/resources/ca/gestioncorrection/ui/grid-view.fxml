@@ -60,6 +60,7 @@
             <FlowPane hgap="6" vgap="6">
                 <Button fx:id="addBlockButton" text="Ajouter les blocs" onAction="#addBlock"/>
                 <Button fx:id="modifyBlockButton" text="Modifier" onAction="#modifyBlock"/>
+                <Button fx:id="deleteBlockButton" text="Supprimer le bloc" onAction="#deleteBlock"/>
                 <Button fx:id="resetBlocksButton" text="Réinitialiser" onAction="#resetBlocks"/>
             </FlowPane>
         </VBox>

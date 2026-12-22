@@ -6,6 +6,7 @@ build/
 .env
 .env.*
 !.env.example
+.vscode
 
 # Rapport d'audit local contenant des informations sensibles.
 /SECURITY-REPORT.md

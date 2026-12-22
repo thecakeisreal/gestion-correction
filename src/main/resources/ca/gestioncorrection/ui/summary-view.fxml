@@ -21,6 +21,7 @@
             <TableColumn fx:id="finalScoreColumn" text="Note finale (points)" prefWidth="160"/>
             <TableColumn fx:id="statusColumn" text="État" prefWidth="120"/>
             <TableColumn fx:id="folderColumn" text="Dossier" prefWidth="200"/>
+            <TableColumn fx:id="openCopyColumn" text="" prefWidth="100"/>
         </columns>
     </TableView>
     <Label fx:id="summaryInfo" styleClass="validation-hint" text="0 copie(s)"/>

@@ -74,6 +74,8 @@ public class GridController extends ViewSupport {
     @FXML private Button addBlockButton;
     /** Commande de modification d'un bloc. */
     @FXML private Button modifyBlockButton;
+    /** Commande de suppression du bloc sélectionné. */
+    @FXML private Button deleteBlockButton;
     /** Commande de suppression des blocs. */
     @FXML private Button resetBlocksButton;
     /** Commande de verrouillage de la grille. */
@@ -131,6 +133,7 @@ public class GridController extends ViewSupport {
         blocks.disableProperty().bind(noEvaluation.or(noSeries));
         addBlockButton.disableProperty().bind(gridReadOnly.or(noSeries));
         modifyBlockButton.disableProperty().bind(gridReadOnly.or(noSeries).or(noBlock));
+        deleteBlockButton.disableProperty().bind(gridReadOnly.or(noSeries).or(noBlock));
         resetBlocksButton.disableProperty().bind(gridReadOnly.or(noSeries).or(Bindings.isEmpty(blocks.getItems())));
         gridLockButton.disableProperty().bind(noEvaluation);
         importGridButton.disableProperty().bind(noEvaluation.or(gridLocked));
@@ -286,6 +289,8 @@ public class GridController extends ViewSupport {
     @FXML private void addBlock() { safe(this::editBlocks); }
     /** Ouvre le formulaire de modification du bloc sélectionné. */
     @FXML private void modifyBlock() { safe(this::editBlock); }
+    /** Supprime le bloc sélectionné dans sa série et son niveau. */
+    @FXML private void deleteBlock() { safe(this::removeBlock); }
     /** Supprime tous les blocs de la série sélectionnée après confirmation. */
     @FXML private void resetBlocks() { safe(this::deleteBlocks); }
     /** Verrouille ou déverrouille les modifications de la grille de l'évaluation courante. */
@@ -733,6 +738,7 @@ public class GridController extends ViewSupport {
                 deleteBlocksAndDependents("SELECT id FROM bloc WHERE serie_id=?", seriesId);
             }
             db.execute("DELETE FROM serie_bloc WHERE indicateur_id=?", indicator);
+            db.execute("UPDATE commentaire SET indicateur_id=NULL WHERE indicateur_id=?", indicator);
             db.execute("DELETE FROM indicateur WHERE id=? AND critere_id=?", indicator, rubricId);
             String first = db.query("SELECT texte FROM indicateur WHERE critere_id=? ORDER BY ordre,id LIMIT 1",
                     rubricId).stream().findFirst().map(row -> text(row, "texte")).orElse("");
@@ -867,6 +873,31 @@ public class GridController extends ViewSupport {
         db.execute("UPDATE bloc SET texte=? WHERE id=? AND serie_id=?", description, selected.id(), series);
         loadBlocks();
         main.refreshGrading();
+    }
+
+    /**
+     * Supprime uniquement le bloc sélectionné et les choix de copies qui le référencent.
+     * @throws Exception si la suppression ou le rechargement des vues échoue
+     */
+    private void removeBlock() throws Exception {
+        Row selected = blocks.getSelectionModel().getSelectedItem();
+        long block = id(selected, "Sélectionnez un bloc.");
+        long series = id(blockSeries.getSelectionModel().getSelectedItem(), "Sélectionnez une série.");
+        if (db.query("SELECT id FROM bloc WHERE id=? AND serie_id=?", block, series).isEmpty()) {
+            throw new IllegalArgumentException("Le bloc sélectionné ne correspond pas à la série courante.");
+        }
+        if (!confirm("Supprimer le bloc",
+                "Le bloc « " + text(selected.data(), "texte") + " » du niveau « "
+                        + text(selected.data(), "niveau") + " » et ses sélections seront supprimés. "
+                        + "Les autres blocs de ce niveau seront conservés. Continuer ?")) {
+            return;
+        }
+
+        transaction(() -> deleteBlocksAndDependents(
+                "SELECT id FROM bloc WHERE id=? AND serie_id=?", block, series));
+        loadBlocks();
+        main.refreshGrading();
+        main.refreshSummary();
     }
 
     /**
