@@ -1,6 +1,7 @@
 package ca.gestioncorrection.ui;
 
 import ca.gestioncorrection.persistence.Database;
+import ca.gestioncorrection.service.CorrectionTransfer;
 import javafx.beans.binding.Bindings;
 import javafx.beans.binding.BooleanBinding;
 import javafx.css.PseudoClass;
@@ -111,6 +112,8 @@ public class GradingController extends ViewSupport {
     @FXML private Button previousCopyButton;
     /** Commande de sélection de la copie suivante. */
     @FXML private Button nextCopyButton;
+    /** Commande de transfert de la correction vers une autre copie. */
+    @FXML private Button transferCorrectionButton;
     /** Dialogue de gestion des déductions, lorsqu'il est ouvert. */
     private Dialog<Void> deductionsDialog;
     /** Champs de saisie des points indexés par identifiant d'indicateur. */
@@ -217,6 +220,10 @@ public class GradingController extends ViewSupport {
         manageDeductionsButton.disableProperty().bind(noEvaluation.or(noCopy));
         previousCopyButton.disableProperty().bind(noEvaluation.or(noCopy).or(noPreviousCopy));
         nextCopyButton.disableProperty().bind(noEvaluation.or(noCopy).or(noNextCopy));
+        transferCorrectionButton.disableProperty().bind(noEvaluation.or(noCopy)
+                .or(Bindings.size(gradingCopy.getItems()).lessThan(2))
+                .or(indicatorMode.not().and(invalidCriterionPoints))
+                .or(indicatorMode.and(indicatorPointsHint.visibleProperty())));
         gradingCopy.valueProperty().addListener((observable, oldValue, newValue) -> {
             if (!main.isLoading() && !refreshing && !Objects.equals(main.selectedCopy(), newValue)) {
                 main.selectCopy(newValue);
@@ -474,8 +481,7 @@ public class GradingController extends ViewSupport {
                         + (text(row, "region").isBlank() ? "" : text(row, "region") + " — ")
                         + text(row, "nom") + "\nPondération : " + formatPoints(
                         ((Number) row.get("ponderation")).doubleValue())
-                        + (number(row, "points_entered") == 0 ? "\nPoints non saisis" : "")
-                        + "\nIndicateurs : " + text(row, "indicateur"),
+                        + (number(row, "points_entered") == 0 ? "\nPoints non saisis" : ""),
                 copy.id(), copy.id(), copy.id(), copy.id(), evaluation));
         updateSuggestedPoints(gradingCriteria.getSelectionModel().getSelectedItem());
     }
@@ -837,15 +843,16 @@ public class GradingController extends ViewSupport {
             for (Map<String, Object> indicator : indicators) {
                 long indicatorId = number(indicator, "id");
                 Object indicatorWeight = indicator.get("ponderation");
-                String labelText = text(indicator, "texte");
-                if (indicatorWeight != null) {
-                    labelText += " — maximum : " + formatNumber(indicatorWeight) + " points";
-                }
+                String labelText = indicatorWeight == null
+                        ? text(indicator, "texte")
+                        : "(" + formatNumber(indicatorWeight) + ") " + text(indicator, "texte");
                 Label label = new Label(labelText);
                 label.setWrapText(true);
                 TextField points = new TextField(indicator.get("points") == null ? ""
                         : formatPoints(((Number) indicator.get("points")).doubleValue()));
                 points.setPromptText("Points");
+                points.setPrefColumnCount(4);
+                points.setMinWidth(64);
                 points.setPrefWidth(90);
                 indicatorPointFields.put(indicatorId, points);
                 HBox row = new HBox(8, label, points);
@@ -1048,6 +1055,46 @@ public class GradingController extends ViewSupport {
     @FXML private void previousCopy() { selectAdjacentCopy(-1); }
     /** Sélectionne la copie suivante dans la liste. */
     @FXML private void nextCopy() { selectAdjacentCopy(1); }
+    /** Ouvre le transfert de la correction de la copie sélectionnée. */
+    @FXML private void transferCorrection() { safe(this::showCorrectionTransfer); }
+
+    /**
+     * Choisit la destination et demande confirmation avant de remplacer sa correction éventuelle.
+     * @throws Exception si la lecture, le transfert ou le rechargement échoue
+     */
+    private void showCorrectionTransfer() throws Exception {
+        Row source = main.selectedCopy();
+        id(source, "Sélectionnez une copie.");
+        Dialog<ButtonType> dialog = new Dialog<>();
+        UiStyles.apply(dialog.getDialogPane());
+        dialog.initOwner(stage);
+        dialog.setTitle("Transférer la correction");
+        dialog.setHeaderText("Transférer la correction vers une autre copie");
+        dialog.getDialogPane().getButtonTypes().addAll(ButtonType.OK, ButtonType.CANCEL);
+        ComboBox<Row> destination = new ComboBox<>();
+        destination.setId("transferDestination");
+        destination.setPromptText("Sélectionnez une copie");
+        destination.setMaxWidth(Double.MAX_VALUE);
+        destination.getItems().setAll(main.copies().stream().filter(copy -> copy.id() != source.id()).toList());
+        CheckBox reset = new CheckBox("Réinitialiser la copie courante après le transfert");
+        reset.setId("resetSourceCorrection");
+        reset.setSelected(true);
+        Label explanation = new Label("Les points, blocs, commentaires et déductions sélectionnés seront transférés. "
+                + "Le signalement de plagiat reste propre à chaque copie.");
+        explanation.setWrapText(true);
+        dialog.getDialogPane().setContent(new VBox(8, explanation, destination, reset));
+        dialog.getDialogPane().lookupButton(ButtonType.OK).disableProperty()
+                .bind(destination.valueProperty().isNull());
+        if (dialog.showAndWait().orElse(ButtonType.CANCEL) != ButtonType.OK) return;
+        Row target = destination.getValue();
+        CorrectionTransfer transfer = new CorrectionTransfer(db);
+        boolean replace = transfer.hasCorrection(target.id());
+        if (replace && !confirm("Remplacer la correction",
+                "La copie destinataire contient déjà une correction. Voulez-vous la remplacer ?")) return;
+        transfer.transfer(source.id(), target.id(), reset.isSelected(), replace);
+        main.refreshCopyStatus();
+        refresh();
+    }
 
     /**
      * Sélectionne la copie située à un décalage de la sélection courante.

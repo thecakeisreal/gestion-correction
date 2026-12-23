@@ -4,6 +4,7 @@ import ca.gestioncorrection.persistence.Database;
 import ca.gestioncorrection.persistence.EncryptedDatabase;
 import ca.gestioncorrection.service.DocxExporter;
 import ca.gestioncorrection.service.CopyFileService;
+import ca.gestioncorrection.service.CorrectionTransfer;
 import ca.gestioncorrection.service.GridDocxImporter;
 import org.apache.poi.xwpf.usermodel.XWPFDocument;
 import org.apache.poi.xwpf.usermodel.XWPFTable;
@@ -33,6 +34,75 @@ class WorkflowTest {
     @TempDir Path temp;
     /** Clé fictive utilisée uniquement pour les bases temporaires des tests. */
     private static final String TEST_KEY = "0123456789abcdef".repeat(4);
+
+    /** Transfère toutes les données de correction sans toucher au plagiat ni aux modèles partagés. */
+    @Test void transfersCorrectionsAtomically() throws Exception {
+        try (Database db = new Database(temp.resolve("transfer.db"), TEST_KEY)) {
+            long evaluation = evaluation(db, temp, temp);
+            long otherEvaluation = evaluation(db, temp, temp);
+            long source = db.insert("INSERT INTO copie(evaluation_id,dossier,original,plagiat) VALUES(?,?,?,1)",
+                    evaluation, "source", "source");
+            long target = db.insert("INSERT INTO copie(evaluation_id,dossier,original) VALUES(?,?,?)",
+                    evaluation, "target", "target");
+            long other = db.insert("INSERT INTO copie(evaluation_id,dossier,original) VALUES(?,?,?)",
+                    otherEvaluation, "other", "other");
+            long criterion = db.insert("INSERT INTO critere(evaluation_id,nom,indicateur,ponderation) VALUES(?,?,?,?)",
+                    evaluation, "Critère", "Indicateur", 10);
+            long indicator = ((Number) db.query("SELECT id FROM indicateur WHERE critere_id=?", criterion)
+                    .get(0).get("id")).longValue();
+            long level = db.insert("INSERT INTO niveau(evaluation_id,nom) VALUES(?,?)", evaluation, "Niveau");
+            long block = db.insert("INSERT INTO bloc(critere_id,niveau_id,texte) VALUES(?,?,?)",
+                    criterion, level, "Bloc");
+            long comment = db.insert("INSERT INTO commentaire(critere_id,texte,perte,masque) VALUES(?,?,?,1)",
+                    criterion, "Commentaire", 2);
+            long deduction = db.insert("INSERT INTO deduction(evaluation_id,texte,perte) VALUES(?,?,?)",
+                    evaluation, "Déduction", 1);
+            db.execute("INSERT INTO note(copie_id,cible,points) VALUES(?,?,?),(?,?,?)",
+                    source, "C:" + criterion, 8, source, "I:" + criterion + ":" + indicator, 3);
+            db.execute("INSERT INTO choix(copie_id,critere_id,bloc_id) VALUES(?,?,?)", source, criterion, block);
+            db.execute("INSERT INTO commentaire_choisi(copie_id,critere_id,commentaire_id,perte_override) "
+                    + "VALUES(?,?,?,?)", source, criterion, comment, 1.5);
+            db.execute("INSERT INTO deduction_choisie(copie_id,deduction_id,perte_override) VALUES(?,?,?)",
+                    source, deduction, 0.5);
+            db.execute("INSERT INTO note(copie_id,cible,points) VALUES(?,?,?)", target, "ancienne", 1);
+            CorrectionTransfer transfer = new CorrectionTransfer(db);
+            assertTrue(transfer.hasCorrection(target));
+            assertFalse(transfer.hasCorrection(other));
+            assertThrows(IllegalArgumentException.class, () -> transfer.transfer(source, source, true, true));
+            assertThrows(IllegalArgumentException.class, () -> transfer.transfer(source, other, true, true));
+            assertThrows(IllegalStateException.class, () -> transfer.transfer(source, target, true, false));
+
+            db.execute("CREATE TRIGGER fail_transfer BEFORE INSERT ON commentaire_choisi "
+                    + "WHEN NEW.copie_id=" + target + " BEGIN SELECT RAISE(ABORT,'échec simulé'); END");
+            assertThrows(SQLException.class, () -> transfer.transfer(source, target, true, true));
+            assertEquals(1, db.query("SELECT * FROM note WHERE copie_id=? AND cible='ancienne'", target).size());
+            assertTrue(transfer.hasCorrection(source));
+            assertEquals(0, db.query("SELECT * FROM choix WHERE copie_id=?", target).size());
+            db.execute("DROP TRIGGER fail_transfer");
+
+            transfer.transfer(source, target, false, true);
+            for (String selection : List.of("note ORDER BY cible", "choix ORDER BY critere_id,bloc_id",
+                    "commentaire_choisi ORDER BY critere_id,commentaire_id",
+                    "deduction_choisie ORDER BY deduction_id")) {
+                String columns = selection.startsWith("note ") ? "cible,points"
+                        : selection.startsWith("choix ") ? "critere_id,bloc_id,serie_id"
+                        : selection.startsWith("commentaire") ? "critere_id,commentaire_id,perte_override"
+                        : "deduction_id,perte_override";
+                String[] parts = selection.split(" ORDER BY ");
+                String sql = "SELECT " + columns + " FROM " + parts[0] + " WHERE copie_id=? ORDER BY " + parts[1];
+                assertEquals(db.query(sql, source), db.query(sql, target));
+            }
+            assertEquals(1, ((Number) db.query("SELECT plagiat FROM copie WHERE id=?", source)
+                    .get(0).get("plagiat")).intValue());
+            assertEquals(0, ((Number) db.query("SELECT plagiat FROM copie WHERE id=?", target)
+                    .get(0).get("plagiat")).intValue());
+            transfer.transfer(source, target, true, true);
+            assertFalse(transfer.hasCorrection(source));
+            assertTrue(transfer.hasCorrection(target));
+            assertEquals(1, db.query("SELECT * FROM commentaire WHERE id=?", comment).size());
+            assertEquals(1, db.query("SELECT * FROM deduction WHERE id=?", deduction).size());
+        }
+    }
 
     /** Crée et rouvre une nouvelle base chiffrée avec une configuration UTF-8 Windows. */
     @Test void createsEncryptedDatabaseWithUtf8Bom() throws Exception {

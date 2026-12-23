@@ -154,6 +154,12 @@ class FxmlWorkflowTest {
                     SplitPane gradingSplitPane = (SplitPane) grading.lookup("#gradingSplitPane");
                     assertEquals(3, gradingSplitPane.getItems().size());
                     assertEquals(2, gradingSplitPane.getDividerPositions().length);
+                    SplitPane gradingListsSplitPane = (SplitPane) grading.lookup("#gradingListsSplitPane");
+                    assertEquals(javafx.geometry.Orientation.VERTICAL, gradingListsSplitPane.getOrientation());
+                    assertEquals(3, gradingListsSplitPane.getItems().size());
+                    SplitPane commentSectionsSplitPane = (SplitPane) grading.lookup("#commentSectionsSplitPane");
+                    assertEquals(javafx.geometry.Orientation.VERTICAL, commentSectionsSplitPane.getOrientation());
+                    assertEquals(3, commentSectionsSplitPane.getItems().size());
                     Parent summary = copies;
                     tabs.getSelectionModel().select(3);
                     Parent emptyStatistics = (Parent) tabs.getTabs().get(3).getContent();
@@ -360,6 +366,16 @@ class FxmlWorkflowTest {
                     tabs.layout();
                     gradingSplitPane.setDividerPosition(0, 0.3);
                     assertEquals(0.3, gradingSplitPane.getDividerPositions()[0], 0.02);
+                    tabs.getSelectionModel().select(2);
+                    tabs.applyCss();
+                    tabs.layout();
+                    gradingListsSplitPane.setDividerPosition(0, 0.3);
+                    commentSectionsSplitPane.setDividerPosition(0, 0.3);
+                    assertEquals(0.3, gradingListsSplitPane.getDividerPositions()[0], 0.02);
+                    assertEquals(0.3, commentSectionsSplitPane.getDividerPositions()[0], 0.02);
+                    tabs.getSelectionModel().select(1);
+                    tabs.applyCss();
+                    tabs.layout();
                     assertNotNull(tabs.getBorder());
                     assertFalse(tabs.getBorder().getStrokes().isEmpty());
                     Button addStudents = (Button) copies.lookup("#addStudentsButton");
@@ -530,6 +546,62 @@ class FxmlWorkflowTest {
                     assertTrue(nextCopy.isDisabled());
                     previousCopy.fire();
                     assertEquals(0, copySelector.getSelectionModel().getSelectedIndex());
+                    database.execute("INSERT INTO note(copie_id,cible,points) VALUES(?,?,?)",
+                            firstCopy, "C:" + criterion, 7);
+                    main.refreshAll();
+                    Button transferCorrection = (Button) grading.lookup("#transferCorrectionButton");
+                    TextField transferPoints = (TextField) grading.lookup("#criterionPoints");
+                    transferPoints.setText("invalide");
+                    assertTrue(transferCorrection.isDisabled());
+                    transferPoints.setText("7");
+                    interactWithDialog(stage, transferCorrection, dialog -> {
+                        ComboBox<?> destination = (ComboBox<?>) dialog.lookup("#transferDestination");
+                        assertEquals(1, destination.getItems().size());
+                        assertFalse(destination.getItems().get(0).toString().contains("Beta"));
+                        assertTrue(((CheckBox) dialog.lookup("#resetSourceCorrection")).isSelected());
+                        assertTrue(dialog.lookupButton(ButtonType.OK).isDisabled());
+                        destination.getSelectionModel().selectFirst();
+                    });
+                    assertTrue(database.query("SELECT * FROM note WHERE copie_id=?", firstCopy).isEmpty());
+                    assertEquals(7, ((Number) database.query("SELECT points FROM note WHERE copie_id=?",
+                            secondCopy).get(0).get("points")).intValue());
+                    nextCopy.fire();
+                    interactWithDialog(stage, transferCorrection, dialog -> {
+                        ((ComboBox<?>) dialog.lookup("#transferDestination")).getSelectionModel().selectFirst();
+                        ((CheckBox) dialog.lookup("#resetSourceCorrection")).setSelected(false);
+                    });
+                    assertEquals(1, database.query("SELECT * FROM note WHERE copie_id=?", firstCopy).size());
+                    assertEquals(1, database.query("SELECT * FROM note WHERE copie_id=?", secondCopy).size());
+                    database.execute("UPDATE note SET points=4 WHERE copie_id=?", firstCopy);
+                    AtomicReference<Throwable> confirmationFailure = new AtomicReference<>();
+                    interactWithDialog(stage, transferCorrection, dialog -> {
+                        ((ComboBox<?>) dialog.lookup("#transferDestination")).getSelectionModel().selectFirst();
+                        Platform.runLater(() -> {
+                            DialogPane confirmation = null;
+                            try {
+                                confirmation = (DialogPane) Window.getWindows().stream()
+                                        .filter(window -> window.isShowing() && window != stage
+                                                && window.getScene() != null
+                                                && window.getScene().getRoot() instanceof DialogPane)
+                                        .reduce((first, second) -> second).orElseThrow().getScene().getRoot();
+                                assertTrue(confirmation.getContentText().contains("remplacer"));
+                            } catch (Throwable failure) {
+                                confirmationFailure.set(failure);
+                            } finally {
+                                if (confirmation != null) {
+                                    ((Button) confirmation.lookupButton(ButtonType.CANCEL)).fire();
+                                }
+                            }
+                        });
+                    });
+                    assertNull(confirmationFailure.get());
+                    assertEquals(4, ((Number) database.query("SELECT points FROM note WHERE copie_id=?",
+                            firstCopy).get(0).get("points")).intValue());
+                    assertEquals(7, ((Number) database.query("SELECT points FROM note WHERE copie_id=?",
+                            secondCopy).get(0).get("points")).intValue());
+                    database.execute("DELETE FROM note WHERE copie_id IN (?,?)", firstCopy, secondCopy);
+                    previousCopy.fire();
+                    main.refreshAll();
                     Button manageDeductions = (Button) grading.lookup("#manageDeductionsButton");
                     assertSame(copyTotal.getParent(), manageDeductions.getParent());
                     assertEquals(Pos.CENTER_LEFT, ((javafx.scene.layout.HBox) copyTotal.getParent()).getAlignment());
@@ -580,6 +652,7 @@ class FxmlWorkflowTest {
                     criteria.getSelectionModel().select(0);
                     TextField criterionPoints = (TextField) grading.lookup("#criterionPoints");
                     assertFalse(criteria.getItems().get(0).toString().contains("Pondération suggérée"));
+                    assertFalse(criteria.getItems().get(0).toString().contains("Indicateurs :"));
                     assertEquals(Pos.CENTER_LEFT, ((HBox) criterionPoints.getParent()).getAlignment());
                     assertEquals(0, ((Number) ((Row) criteria.getItems().get(0)).data()
                             .get("points_entered")).intValue());
@@ -1000,6 +1073,8 @@ class FxmlWorkflowTest {
                     interactWithDialog(stage, (Button) grid.lookup("#modifyIndicatorButton"), dialog -> {
                         List<TextInputControl> inputs = formInputs(dialog);
                         assertEquals(2, inputs.size());
+                        inputs.get(0).setText(
+                                "Une description d'indicateur assez longue pour tester la largeur de saisie");
                         inputs.get(1).setText("2");
                     });
                     gridIndicators.getSelectionModel().select(1);
@@ -1069,8 +1144,10 @@ class FxmlWorkflowTest {
                     HBox secondIndicatorRow = (HBox) indicatorPointsContainer.getChildren().get(1);
                     TextField indicatorPoints = (TextField) firstIndicatorRow.getChildren().get(1);
                     TextField secondaryIndicatorPoints = (TextField) secondIndicatorRow.getChildren().get(1);
-                    assertTrue(((javafx.scene.control.Label) firstIndicatorRow.getChildren().get(0))
-                            .getText().contains("2"));
+                    assertEquals("(2) Une description d'indicateur assez longue pour tester la largeur de saisie",
+                            ((javafx.scene.control.Label) firstIndicatorRow.getChildren().get(0)).getText());
+                    assertEquals(4, indicatorPoints.getPrefColumnCount());
+                    assertTrue(indicatorPoints.getMinWidth() >= 64);
                     assertNull(grading.lookup("#quickPoints-" + secondaryIndicator));
                     secondaryIndicatorPoints.setText("0.5");
                     assertEquals(0.5, ((Number) database.query(

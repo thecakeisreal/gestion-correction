@@ -87,6 +87,8 @@ Le tableau de l'onglet « Copies » présente le résumé des notes et les dossi
 
 Les infobulles des commandes et des listes sont accessibles au survol ou avec F1 lorsque le contrôle est sélectionné. Dans la correction, Entrée ou Espace permet de retenir ou retirer le bloc sélectionné.
 
+Dans l'onglet « Correction », « Transférer la correction » copie les points, blocs, commentaires et déductions sélectionnés, y compris les pertes personnalisées, vers une autre copie de la même évaluation. Une correction existante sur la copie destinataire est remplacée après confirmation. L'option de réinitialisation de la copie courante est cochée par défaut; décochez-la pour conserver sa correction. Le signalement de plagiat ne change sur aucune des deux copies.
+
 Sous Windows 11, la barre de titre native reprend la couleur du thème. Sur les autres systèmes ou versions de Windows, elle conserve la couleur système.
 
 ## Plagiat
